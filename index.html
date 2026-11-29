@@ -129,8 +129,7 @@ const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
             <span>${new Date(p.created_at).toLocaleTimeString('ko-KR', {hour: '2-digit', minute:'2-digit'})}</span>
           </div>
           <a class="title" href="${p.url}" target="_blank" onclick="markRead('${p.article_id}')">${p.title}</a>
-          <div class="preview">${p.preview || ''}</div>
-          <div class="tags">
+${p.preview && p.preview.trim() !== p.title.trim() ? `<div class="preview">${p.preview}</div>` : ''}          <div class="tags">
             ${(p.keywords || []).map(k => `<span class="tag">#${k} (${weights[k] || 0})</span>`).join('')}
           </div>
           <div class="actions">
