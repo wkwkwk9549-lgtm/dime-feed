@@ -1,0 +1,26 @@
+name: Dime Cafe Scraper
+
+on:
+  workflow_dispatch:
+
+jobs:
+  scrape:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          pip install playwright supabase
+          playwright install chromium
+
+      - name: Run cafe scraper
+        env:
+          NAVER_AUTH_JSON: ${{ secrets.NAVER_AUTH_JSON }}
+        run: python cafe_scraper.py
