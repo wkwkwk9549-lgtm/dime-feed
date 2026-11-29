@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <title>디메 맞춤 피드</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Pretendard", sans-serif; background: #111827; color: #f3f4f6; padding: 14px; }
+    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; position: sticky; top: 0; background: #111827; padding: 8px 0; z-index: 10; border-bottom: 1px solid #1f2937; }
+    h1 { font-size: 18px; font-weight: 700; color: #60a5fa; }
+    .controls { display: flex; gap: 6px; }
+    button { background: #1f2937; color: #e5e7eb; border: 1px solid #374151; padding: 6px 10px; border-radius: 8px; font-size: 12px; cursor: pointer; }
+    button.active { background: #2563eb; border-color: #3b82f6; color: #fff; font-weight: 600; }
+    .card { background: #1f2937; border-radius: 12px; padding: 14px; margin-bottom: 12px; border: 1px solid #374151; transition: opacity 0.2s; }
+    .card.read { opacity: 0.55; }
+    .meta { display: flex; justify-content: space-between; font-size: 11px; color: #9ca3af; margin-bottom: 6px; }
+    .score { font-weight: 700; color: #34d399; }
+    .score.neg { color: #f87171; }
+    .title { font-size: 15px; font-weight: 600; color: #fff; text-decoration: none; display: block; margin-bottom: 8px; line-height: 1.4; }
+    .preview { font-size: 13px; color: #d1d5db; line-height: 1.45; margin-bottom: 10px; }
+    .tags { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 12px; }
+    .tag { background: #111827; color: #93c5fd; font-size: 11px; padding: 3px 7px; border-radius: 6px; }
+    .actions { display: flex; gap: 8px; }
+    .actions button { flex: 1; padding: 8px; font-size: 13px; font-weight: 600; }
+    .btn-like:active { background: #059669; }
+    .btn-dislike:active { background: #dc2626; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>디메 맞춤 피드</h1>
+    <div class="controls">
+      <button id="sortScore" class="active" onclick="setSort('score')">추천순</button>
+      <button id="sortTime" onclick="setSort('time')">최신순</button>
+      <button id="toggleUnread" onclick="toggleUnreadOnly()">안읽음만</button>
+    </div>
+  </header>
+
+  <div id="feed">로딩 중...</div>
+
+  <script>
+    const SUPABASE_URL = "여기에_SUPABASE_URL_입력";
+    const SUPABASE_KEY = "여기에_SUPABASE_ANON_KEY_입력";
+    const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+    let posts = [];
+    let weights = {};
+    let sortMode = "score";
+    let unreadOnly = false;
+
+    async function init() {
+      const [postRes, weightRes] = await Promise.all([
+        db.from("cafe_posts").select("*").order("created_at", { ascending: false }).limit(100),
+        db.from("cafe_weights").select("*")
+      ]);
+      posts = postRes.data || [];
+      weights = {};
+      (weightRes.data || []).forEach(w => { weights[w.keyword] = w.weight; });
+      render();
+    }
+
+    function calcScore(keywords) {
+      return (keywords || []).reduce((sum, kw) => sum + (weights[kw] || 0), 0);
+    }
+
+    function setSort(mode) {
+      sortMode = mode;
+      document.getElementById("sortScore").classList.toggle("active", mode === "score");
+      document.getElementById("sortTime").classList.toggle("active", mode === "time");
+      render();
+    }
+
+    function toggleUnreadOnly() {
+      unreadOnly = !unreadOnly;
+      document.getElementById("toggleUnread").classList.toggle("active", unreadOnly);
+      render();
+    }
+
+    async function markRead(articleId) {
+      const target = posts.find(p => p.article_id === articleId);
+      if (target && !target.is_read) {
+        target.is_read = true;
+        render();
+        await db.from("cafe_posts").update({ is_read: true }).eq("article_id", articleId);
+      }
+    }
+
+    async function vote(articleId, delta) {
+      const target = posts.find(p => p.article_id === articleId);
+      if (!target) return;
+
+      const updates = (target.keywords || []).map(kw => {
+        const nextW = (weights[kw] || 0) + delta;
+        weights[kw] = nextW;
+        return { keyword: kw, weight: nextW };
+      });
+
+      target.is_read = true;
+      render();
+
+      if (updates.length > 0) {
+        await db.from("cafe_weights").upsert(updates);
+      }
+      await db.from("cafe_posts").update({ is_read: true }).eq("article_id", articleId);
+    }
+
+    function render() {
+      let list = posts.map(p => ({ ...p, score: calcScore(p.keywords) }));
+      // 점수가 -3 이하로 떨어진 비선호 글은 자동 숨김
+      list = list.filter(p => p.score > -3);
+      if (unreadOnly) list = list.filter(p => !p.is_read);
+
+      if (sortMode === "score") {
+        list.sort((a, b) => b.score - a.score || new Date(b.created_at) - new Date(a.created_at));
+      }
+
+      const feedEl = document.getElementById("feed");
+      if (list.length === 0) {
+        feedEl.innerHTML = "<p style='text-align:center;color:#9ca3af;margin-top:40px;'>표시할 글이 없습니다.</p>";
+        return;
+      }
+
+      feedEl.innerHTML = list.map(p => `
+        <div class="card ${p.is_read ? 'read' : ''}">
+          <div class="meta">
+            <span class="score ${p.score < 0 ? 'neg' : ''}">가중치 점수: ${p.score}점</span>
+            <span>${new Date(p.created_at).toLocaleTimeString('ko-KR', {hour: '2-digit', minute:'2-digit'})}</span>
+          </div>
+          <a class="title" href="${p.url}" target="_blank" onclick="markRead('${p.article_id}')">${p.title}</a>
+          <div class="preview">${p.preview || ''}</div>
+          <div class="tags">
+            ${(p.keywords || []).map(k => `<span class="tag">#${k} (${weights[k] || 0})</span>`).join('')}
+          </div>
+          <div class="actions">
+            <button class="btn-like" onclick="vote('${p.article_id}', 1)">👍 좋아요 (+1)</button>
+            <button class="btn-dislike" onclick="vote('${p.article_id}', -1)">👎 싫어요 (-1)</button>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    init();
+  </script>
+</body>
+</html>
