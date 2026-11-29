@@ -302,7 +302,7 @@
         const myVote = votedMap[p.article_id];
         return `
         <div class="card ${p.is_read ? 'read' : ''}">
-     <div class="meta">
+        <div class="meta">
             <span class="score ${p.score < 0 ? 'neg' : ''}">
               점수: ${p.score}점 ${p.bonus_score > 0 ? `<span style="color:#fb923c;">(🔥+${p.bonus_score})</span>` : ''} · 
               <span 
