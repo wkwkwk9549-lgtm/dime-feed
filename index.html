@@ -235,10 +235,10 @@
       await db.from("cafe_posts").update({ is_read: true }).eq("article_id", articleId);
     }
 
-    function quickEditTag(kw) {
+  function quickEditTag(kw) {
       openKwModal();
       document.getElementById("newKwInput").value = kw;
-      document.getElementById("newKwWeight").value = (weights[kw] || 0) - 5;
+      document.getElementById("newKwWeight").value = kw.startsWith("작성자:") ? -10 : (weights[kw] || 0) - 5;
     }
 
     function openKwModal() {
