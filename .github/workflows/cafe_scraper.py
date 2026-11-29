@@ -1,0 +1,272 @@
+import os
+import re
+import json
+import time
+from datetime import datetime, timezone, timedelta
+from collections import Counter
+from playwright.sync_api import sync_playwright
+from supabase import create_client, Client
+
+# ================= [사용자 설정 영역] =================
+CAFE_BOARD_URL = "https://cafe.naver.com/f-e/cafes/11262350/menus/0?viewType=L"
+SUPABASE_URL = os.environ.get("SUPABASE_URL", "https://kfmqoicilcunpahxgyek.supabase.co")
+SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtmbXFvaWNpbGN1bnBhaHhneWVrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU2ODY0NDcsImV4cCI6MjExMTI2MjQ0N30.s-amBbpBGMSVTMtaiQGVVwVBd8oxXGPGLfLgKwGFhB8")
+AUTH_FILE = "naver_auth.json"
+# ======================================================
+
+supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
+
+STOPWORDS = {
+    "오늘", "내일", "어제", "지금", "방금", "진짜", "정말", "너무", "그냥", "혹시", "질문", "문의",
+    "입니다", "있습니다", "합니다", "하는", "있는", "없는", "같아요", "감사합니다", "고맙습니다",
+    "안녕하세요", "반갑습니다", "등업", "출석", "체크", "가입", "인사", "이거", "저거", "그거",
+    "어떻게", "왜이렇게", "요즘", "다들", "분들", "사람", "생각", "정도", "하나", "관련", "추천"
+}
+
+JOSA_PATTERN = re.compile(r"(은|는|이|가|을|를|의|에|에서|에게|께|한테|으로|로|와|과|랑|이랑|도|만|까지|부터|마저|조차|이나|나|좀|요)$")
+NOTICE_KEYWORDS = ("[공지]", "[필독공지]", "[필독]", "[진행중]", "[안내]", "바로가기' 추가 방법", "게시판' 생성 공지")
+
+def clean_token(word):
+    if len(word) >= 3:
+        word = JOSA_PATTERN.sub("", word)
+    return word
+
+def extract_keywords(title, content, author="", top_n=8):
+    combined = f"{title} {title} {content[:1000]}"
+    raw_words = re.findall(r"[가-힣a-zA-Z0-9]{2,}", combined.lower())
+    cleaned = []
+    for w in raw_words:
+        cw = clean_token(w)
+        if len(cw) >= 2 and cw not in STOPWORDS and not cw.isdigit():
+            cleaned.append(cw)
+    top_words = [word for word, _ in Counter(cleaned).most_common(top_n)]
+    if author and author != "익명":
+        return [f"작성자:{author}"] + top_words
+    return top_words
+
+def calc_hot_bonus(comment_cnt, view_cnt):
+    bonus = 0
+    if comment_cnt >= 10:
+        bonus += 3
+    elif comment_cnt >= 5:
+        bonus += 1
+    if view_cnt >= 300:
+        bonus += 2
+    elif view_cnt >= 150:
+        bonus += 1
+    return bonus
+
+def penalize_deleted_author(author):
+    if not author or author == "익명":
+        return
+    kw = f"작성자:{author}"
+    res = supabase.table("cafe_weights").select("weight").eq("keyword", kw).execute()
+    curr_w = res.data[0]["weight"] if res.data else 0
+    new_w = curr_w - 5
+    supabase.table("cafe_weights").upsert({"keyword": kw, "weight": new_w}).execute()
+    print(f"   [글삭튀 감점] {author} ({curr_w} -> {new_w})")
+
+def get_storage_state():
+    # GitHub Actions 환경변수 우선 확인, 없으면 로컬 파일 사용
+    env_auth = os.environ.get("NAVER_AUTH_JSON")
+    if env_auth:
+        return json.loads(env_auth)
+    if os.path.exists(AUTH_FILE):
+        return AUTH_FILE
+    return None
+
+def run():
+    storage = get_storage_state()
+    if not storage:
+        print(f"[오류] {AUTH_FILE} 또는 NAVER_AUTH_JSON 설정이 없습니다.")
+        return
+
+    print("1. Supabase 기존 글 목록 조회 중...")
+    res = supabase.table("cafe_posts").select("article_id, author, is_read").order("created_at", desc=True).limit(300).execute()
+    seen_map = {row["article_id"]: row for row in res.data}
+
+    with sync_playwright() as p:
+        print("2. 브라우저 실행 및 카페 접속 중...")
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(storage_state=storage)
+        page = context.new_page()
+        
+        page.goto(CAFE_BOARD_URL, wait_until="domcontentloaded")
+        time.sleep(3)
+
+        if "nid.naver.com" in page.url:
+            print("[경고] 네이버 로그인 세션 만료! save_login.py로 세션을 갱신해 주세요.")
+            browser.close()
+            return
+        
+        target_container = page.frame(name="cafe_main") or page
+        links = target_container.locator("a[href*='/articles/'], a.article").all()
+        
+        targets = []
+        temp_seen = set()
+        current_board_ids = set()
+        
+        for link in links:
+            href = link.get_attribute("href")
+            if not href:
+                continue
+            
+            m = re.search(r"/articles/(\d+)", href) or re.search(r"articleid=(\d+)", href)
+            if not m:
+                continue
+            article_id = m.group(1)
+            current_board_ids.add(article_id)
+
+            parent_tr = link.locator("xpath=ancestor::tr[1]")
+            author = "익명"
+            comment_cnt = 0
+            view_cnt = 0
+
+            if parent_tr.count() > 0:
+                tr_class = parent_tr.get_attribute("class") or ""
+                if "notice" in tr_class.lower():
+                    continue
+                first_td = parent_tr.locator("td").first
+                if first_td.count() > 0 and any(k in first_td.inner_text() for k in ("공지", "필독")):
+                    continue
+                
+                # 작성자 추출
+                author_loc = parent_tr.locator(".td_name a, [class*='nickname'], [class*='writer'], td:nth-child(3)")
+                if author_loc.count() > 0:
+                    raw_author = re.sub(r"\s+", " ", author_loc.first.inner_text()).strip()
+                    if raw_author and not raw_author.isdigit():
+                        author = raw_author
+
+                # 댓글 수 추출 ([12] 또는 num 클래스)
+                cmt_loc = parent_tr.locator("a.cmt, [class*='comment'], [class*='cmt']")
+                if cmt_loc.count() > 0:
+                    cmt_match = re.search(r"\d+", cmt_loc.first.inner_text())
+                    if cmt_match:
+                        comment_cnt = int(cmt_match.group())
+
+                # 조회수 추출
+                view_loc = parent_tr.locator(".td_view, [class*='view'], td:nth-child(5)")
+                if view_loc.count() > 0:
+                    view_txt = view_loc.first.inner_text().replace(",", "").strip()
+                    if view_txt.isdigit():
+                        view_cnt = int(view_txt)
+
+            title = re.sub(r"\s+", " ", link.inner_text()).strip()
+            if len(title) < 2 or title.isdigit() or article_id in temp_seen:
+                continue
+            if any(nk in title for nk in NOTICE_KEYWORDS):
+                continue
+            
+            temp_seen.add(article_id)
+            bonus_score = calc_hot_bonus(comment_cnt, view_cnt)
+
+            if article_id not in seen_map:
+                clean_url = f"https://cafe.naver.com/f-e/cafes/11262350/articles/{article_id}"
+                targets.append((article_id, title, author, bonus_score, clean_url))
+            elif bonus_score > 0:
+                # 이미 수집된 글이라도 화제글이 되었으면 보너스 점수만 갱신
+                supabase.table("cafe_posts").update({"bonus_score": bonus_score}).eq("article_id", article_id).execute()
+            
+            if len(targets) >= 15:
+                break
+
+        print(f"3. 수집 대상 새 글: {len(targets)}개")
+
+        for article_id, title, author, bonus_score, full_url in reversed(targets):
+            is_deleted = False
+            def handle_dialog(dialog):
+                nonlocal is_deleted
+                if "삭제" in dialog.message or "존재하지" in dialog.message:
+                    is_deleted = True
+                dialog.dismiss()
+
+            page.on("dialog", handle_dialog)
+            page.goto(full_url, wait_until="domcontentloaded")
+            time.sleep(1.5)
+            page.remove_listener("dialog", handle_dialog)
+
+            if is_deleted:
+                penalize_deleted_author(author)
+                continue
+
+            post_container = page.frame(name="cafe_main") or page
+            try:
+                post_container.wait_for_selector(
+                    ".se-main-container, .se-component-content, .ContentRenderer, .article_viewer, [class*='ArticleViewer']",
+                    timeout=3500
+                )
+            except Exception:
+                pass
+
+            if author == "익명":
+                nick_loc = post_container.locator(".nickname, [class*='WriterInfo'] a, [class*='nickname']")
+                if nick_loc.count() > 0:
+                    author = nick_loc.first.inner_text().strip() or "익명"
+
+            content = ""
+            selectors = [
+                ".se-main-container",
+                ".se-component-content",
+                ".ContentRenderer",
+                ".article_viewer",
+                "[class*='ArticleViewer']",
+                "[class*='ArticleContent']"
+            ]
+            for sel in selectors:
+                loc = post_container.locator(sel)
+                if loc.count() > 0:
+                    texts = [t.strip() for t in loc.all_inner_texts() if t.strip()]
+                    joined = " ".join(texts)
+                    if len(joined) > 2:
+                        content = joined
+                        break
+            
+            clean_preview = re.sub(r"\s+", " ", content).strip()
+            if clean_preview == title.strip():
+                clean_preview = ""
+            elif len(clean_preview) > 180:
+                clean_preview = clean_preview[:180] + "..."
+
+            keywords = extract_keywords(title, clean_preview, author)
+            
+            supabase.table("cafe_posts").upsert({
+                "article_id": article_id,
+                "title": title,
+                "author": author,
+                "preview": clean_preview,
+                "url": full_url,
+                "keywords": keywords,
+                "bonus_score": bonus_score
+            }).execute()
+            print(f"   [DB 저장 완료] [{author}] (화제+{bonus_score}) {title}")
+
+        # 글삭튀 샘플 감시
+        recent_unread = [
+            (aid, info["author"]) for aid, info in list(seen_map.items())[:10]
+            if not info.get("is_read") and aid not in current_board_ids and info.get("author") != "익명"
+        ]
+        for aid, old_author in recent_unread[:3]:
+            deleted_flag = False
+            def on_del_dialog(dialog):
+                nonlocal deleted_flag
+                if "삭제" in dialog.message or "존재하지" in dialog.message:
+                    deleted_flag = True
+                dialog.dismiss()
+            page.on("dialog", on_del_dialog)
+            page.goto(f"https://cafe.naver.com/f-e/cafes/11262350/articles/{aid}", wait_until="domcontentloaded")
+            time.sleep(1.5)
+            page.remove_listener("dialog", on_del_dialog)
+            
+            body_txt = page.locator("body").inner_text()
+            if deleted_flag or "삭제되었거나 없는 게시글" in body_txt:
+                penalize_deleted_author(old_author)
+                supabase.table("cafe_posts").update({"is_read": True}).eq("article_id", aid).execute()
+
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
+        supabase.table("cafe_posts").update({"is_read": True}).lt("created_at", cutoff).eq("is_read", False).execute()
+
+        browser.close()
+    print("4. 모든 작업 종료!")
+
+if __name__ == "__main__":
+    run()
