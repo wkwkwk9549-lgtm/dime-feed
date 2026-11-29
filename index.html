@@ -10,7 +10,7 @@
     body { font-family: -apple-system, BlinkMacSystemFont, "Pretendard", sans-serif; background: #111827; color: #f3f4f6; padding: 14px; }
     header { position: sticky; top: 0; background: #111827; padding: 8px 0 10px; z-index: 10; border-bottom: 1px solid #1f2937; margin-bottom: 14px; }
     .top-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
-    h1 { font-size: 17px; font-weight: 700; color: #60a5fa; }
+    h1 { font-size: 16px; font-weight: 700; color: #60a5fa; }
     .controls { display: flex; gap: 5px; flex-wrap: wrap; }
     button { background: #1f2937; color: #e5e7eb; border: 1px solid #374151; padding: 6px 9px; border-radius: 8px; font-size: 12px; cursor: pointer; }
     button.active { background: #2563eb; border-color: #3b82f6; color: #fff; font-weight: 600; }
@@ -28,7 +28,6 @@
     .actions button.voted-like { background: #065f46; border-color: #10b981; color: #ecfdf5; }
     .actions button.voted-dislike { background: #7f1d1d; border-color: #ef4444; color: #fef2f2; }
 
-    /* 키워드 관리 모달 */
     .modal-bg { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.75); z-index: 50; justify-content: center; align-items: center; padding: 16px; }
     .modal-bg.open { display: flex; }
     .modal { background: #1f2937; border: 1px solid #374151; border-radius: 14px; width: 100%; max-width: 420px; max-height: 80vh; display: flex; flex-direction: column; padding: 16px; }
@@ -62,20 +61,19 @@
 
   <div id="feed">로딩 중...</div>
 
-  <!-- 키워드 가중치 관리 모달 -->
   <div id="kwModal" class="modal-bg" onclick="if(event.target===this) closeKwModal()">
     <div class="modal">
       <div class="modal-header">
-        <h2>키워드 가중치 직접 관리</h2>
+        <h2>키워드·작성자 가중치 관리</h2>
         <button onclick="closeKwModal()">닫기</button>
       </div>
       <div class="kw-form">
-        <input type="text" id="newKwInput" placeholder="단어 (예: 패딩, 연애)" />
+        <input type="text" id="newKwInput" placeholder="단어 또는 작성자:닉네임" />
         <input type="number" id="newKwWeight" value="-10" />
         <button class="active" onclick="saveCustomKeyword()">적용</button>
       </div>
       <div style="font-size:11px; color:#9ca3af; margin-bottom:8px;">
-        * +5 이상: 최상단 추천 / -10 이하: 피드에서 자동 차단
+        * +5 이상: 최상단 추천 / -10 이하: 피드 자동 차단
       </div>
       <div id="kwList" class="kw-list"></div>
     </div>
@@ -86,14 +84,62 @@
     const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtmbXFvaWNpbGN1bnBhaHhneWVrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU2ODY0NDcsImV4cCI6MjExMTI2MjQ0N30.s-amBbpBGMSVTMtaiQGVVwVBd8oxXGPGLfLgKwGFhB8";
     const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
+    const GITHUB_OWNER = "wkwkwk9549-lgtm";
+    const GITHUB_REPO = "dime-feed";
+    const WORKFLOW_FILE = "scrape.yml";
+    let GITHUB_TOKEN = localStorage.getItem("dime_gh_token") || "";
+    let lastTriggerTime = 0;
+
     let posts = [];
     let weights = {};
     let sortMode = "score";
     let unreadOnly = false;
     let votedMap = JSON.parse(localStorage.getItem("dime_voted_map") || "{}");
 
-    async function init() {
-      document.getElementById("feed").innerHTML = "로딩 중...";
+    async function triggerScrape() {
+      if (!GITHUB_TOKEN) {
+        const input = prompt("새로고침 시 자동 수집을 위한 GitHub 토큰(github_pat_...)을 입력하세요.\n(최초 1회만 입력하면 기기에 저장됩니다)");
+        if (input && input.trim()) {
+          GITHUB_TOKEN = input.trim();
+          localStorage.setItem("dime_gh_token", GITHUB_TOKEN);
+        } else {
+          return;
+        }
+      }
+
+      const now = Date.now();
+      if (now - lastTriggerTime < 45000) return;
+      lastTriggerTime = now;
+
+      const titleEl = document.getElementById("pageTitle");
+      titleEl.innerText = "새 글 수집 중 (약 30초)... 🔄";
+
+      try {
+        const res = await fetch(`https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/actions/workflows/${WORKFLOW_FILE}/dispatches`, {
+          method: "POST",
+          headers: {
+            "Accept": "application/vnd.github+json",
+            "Authorization": `Bearer ${GITHUB_TOKEN}`,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({ ref: "main" })
+        });
+
+        if (res.status === 204) {
+          setTimeout(async () => {
+            await loadDataOnly();
+          }, 32000);
+        } else if (res.status === 401 || res.status === 403) {
+          localStorage.removeItem("dime_gh_token");
+          GITHUB_TOKEN = "";
+          render();
+        }
+      } catch (e) {
+        render();
+      }
+    }
+
+    async function loadDataOnly() {
       try {
         const threeDaysAgo = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
         const [postRes, weightRes] = await Promise.all([
@@ -113,7 +159,13 @@
       }
     }
 
-   function calcScore(post) {
+    async function init() {
+      document.getElementById("feed").innerHTML = "로딩 중...";
+      await loadDataOnly();
+      triggerScrape();
+    }
+
+    function calcScore(post) {
       const kwScore = (post.keywords || []).reduce((sum, kw) => sum + (weights[kw] || 0), 0);
       return kwScore + (post.bonus_score || 0);
     }
@@ -148,21 +200,18 @@
       await db.from("cafe_posts").update({ is_read: true }).in("article_id", unreadIds);
     }
 
-    // 투표: 같은 버튼 재클릭 시 취소, 반대 버튼 클릭 시 전환
     async function vote(articleId, delta) {
       const target = posts.find(p => p.article_id === articleId);
       if (!target) return;
 
-      const prevVote = votedMap[articleId]; // 'like', 'dislike', or undefined
+      const prevVote = votedMap[articleId];
       const newVote = delta > 0 ? "like" : "dislike";
       let effectiveDelta = delta;
 
       if (prevVote === newVote) {
-        // 취소
         delete votedMap[articleId];
         effectiveDelta = -delta;
       } else if (prevVote) {
-        // 기존 반대 투표 취소 + 새 투표 적용 (예: -1 -> +1 이면 +2 변화)
         votedMap[articleId] = newVote;
         effectiveDelta = delta * 2;
       } else {
@@ -186,7 +235,6 @@
       await db.from("cafe_posts").update({ is_read: true }).eq("article_id", articleId);
     }
 
-    // 태그 클릭 시 바로 키워드 모달에 해당 단어 채우기
     function quickEditTag(kw) {
       openKwModal();
       document.getElementById("newKwInput").value = kw;
@@ -204,7 +252,7 @@
     }
 
     async function saveCustomKeyword(kwArg, weightArg) {
-      const kw = (kwArg || document.getElementById("newKwInput").value).trim().toLowerCase();
+      const kw = (kwArg || document.getElementById("newKwInput").value).trim();
       const w = weightArg !== undefined ? weightArg : parseInt(document.getElementById("newKwWeight").value, 10);
       if (!kw || isNaN(w)) return;
 
@@ -234,7 +282,7 @@
     }
 
     function render() {
-      let list = posts.map(p => ({ ...p, score: calcScore(p.keywords) }));
+      let list = posts.map(p => ({ ...p, score: calcScore(p) }));
       list = list.filter(p => p.score > -10);
       if (unreadOnly) list = list.filter(p => !p.is_read);
 
@@ -253,12 +301,9 @@
       feedEl.innerHTML = list.map(p => {
         const myVote = votedMap[p.article_id];
         return `
-      return `
         <div class="card ${p.is_read ? 'read' : ''}">
           <div class="meta">
-            <span class="score ${p.score < 0 ? 'neg' : ''}">점수: ${p.score}점 · 👤 ${p.author || '익명'}</span>
-            <span>${new Date(p.created_at).toLocaleTimeString('ko-KR', {hour: '2-digit', minute:'2-digit'})}</span>
-        <span class="score ${p.score < 0 ? 'neg' : ''}">
+            <span class="score ${p.score < 0 ? 'neg' : ''}">
               점수: ${p.score}점 ${p.bonus_score > 0 ? `<span style="color:#fb923c;">(🔥+${p.bonus_score})</span>` : ''} · 👤 ${p.author || '익명'}
             </span>
             <span>${new Date(p.created_at).toLocaleTimeString('ko-KR', {hour: '2-digit', minute:'2-digit'})}</span>
