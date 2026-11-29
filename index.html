@@ -252,15 +252,16 @@
       feedEl.innerHTML = list.map(p => {
         const myVote = votedMap[p.article_id];
         return `
+      return `
         <div class="card ${p.is_read ? 'read' : ''}">
           <div class="meta">
-            <span class="score ${p.score < 0 ? 'neg' : ''}">가중치 점수: ${p.score}점</span>
+            <span class="score ${p.score < 0 ? 'neg' : ''}">점수: ${p.score}점 · 👤 ${p.author || '익명'}</span>
             <span>${new Date(p.created_at).toLocaleTimeString('ko-KR', {hour: '2-digit', minute:'2-digit'})}</span>
           </div>
           <a class="title" href="${p.url}" target="_blank" onclick="markRead('${p.article_id}')">${p.title}</a>
           ${p.preview && p.preview.trim() !== p.title.trim() ? `<div class="preview">${p.preview}</div>` : ''}
           <div class="tags">
-            ${(p.keywords || []).map(k => `<span class="tag" onclick="quickEditTag('${k}')">#${k} (${weights[k] || 0})</span>`).join('')}
+            ${(p.keywords || []).map(k => `<span class="tag" style="${k.startsWith('작성자:') ? 'border:1px solid #4b5563; color:#fbbf24;' : ''}" onclick="quickEditTag('${k}')">#${k} (${weights[k] || 0})</span>`).join('')}
           </div>
           <div class="actions">
             <button class="btn-like ${myVote === 'like' ? 'voted-like' : ''}" onclick="vote('${p.article_id}', 1)">
