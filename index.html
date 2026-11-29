@@ -298,7 +298,7 @@
         return;
       }
 
-      feedEl.innerHTML = list.map(p => {
+     feedEl.innerHTML = list.map(p => {
         const myVote = votedMap[p.article_id];
         return `
         <div class="card ${p.is_read ? 'read' : ''}">
@@ -310,9 +310,6 @@
           </div>
           <a class="title" href="${p.url}" target="_blank" onclick="markRead('${p.article_id}')">${p.title}</a>
           ${p.preview && p.preview.trim() !== p.title.trim() ? `<div class="preview">${p.preview}</div>` : ''}
-          <div class="tags">
-            ${(p.keywords || []).map(k => `<span class="tag" style="${k.startsWith('작성자:') ? 'border:1px solid #4b5563; color:#fbbf24;' : ''}" onclick="quickEditTag('${k}')">#${k} (${weights[k] || 0})</span>`).join('')}
-          </div>
           <div class="actions">
             <button class="btn-like ${myVote === 'like' ? 'voted-like' : ''}" onclick="vote('${p.article_id}', 1)">
               ${myVote === 'like' ? '👍 좋아요 (취소)' : '👍 좋아요 (+1)'}
