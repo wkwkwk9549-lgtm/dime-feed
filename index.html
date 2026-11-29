@@ -8,39 +8,78 @@
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body { font-family: -apple-system, BlinkMacSystemFont, "Pretendard", sans-serif; background: #111827; color: #f3f4f6; padding: 14px; }
-    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; position: sticky; top: 0; background: #111827; padding: 8px 0; z-index: 10; border-bottom: 1px solid #1f2937; }
+    header { position: sticky; top: 0; background: #111827; padding: 8px 0 10px; z-index: 10; border-bottom: 1px solid #1f2937; margin-bottom: 14px; }
+    .top-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
     h1 { font-size: 17px; font-weight: 700; color: #60a5fa; }
-    .controls { display: flex; gap: 5px; }
+    .controls { display: flex; gap: 5px; flex-wrap: wrap; }
     button { background: #1f2937; color: #e5e7eb; border: 1px solid #374151; padding: 6px 9px; border-radius: 8px; font-size: 12px; cursor: pointer; }
     button.active { background: #2563eb; border-color: #3b82f6; color: #fff; font-weight: 600; }
     .card { background: #1f2937; border-radius: 12px; padding: 14px; margin-bottom: 12px; border: 1px solid #374151; transition: opacity 0.2s; }
-    .card.read { opacity: 0.6; }
+    .card.read { opacity: 0.55; }
     .meta { display: flex; justify-content: space-between; font-size: 11px; color: #9ca3af; margin-bottom: 6px; }
     .score { font-weight: 700; color: #34d399; }
     .score.neg { color: #f87171; }
     .title { font-size: 15px; font-weight: 600; color: #fff; text-decoration: none; display: block; margin-bottom: 8px; line-height: 1.4; }
     .preview { font-size: 13px; color: #d1d5db; line-height: 1.45; margin-bottom: 10px; word-break: break-all; }
     .tags { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 12px; }
-    .tag { background: #111827; color: #93c5fd; font-size: 11px; padding: 3px 7px; border-radius: 6px; }
+    .tag { background: #111827; color: #93c5fd; font-size: 11px; padding: 3px 7px; border-radius: 6px; cursor: pointer; }
     .actions { display: flex; gap: 8px; }
     .actions button { flex: 1; padding: 8px; font-size: 13px; font-weight: 600; }
-    .actions button:disabled { opacity: 0.45; cursor: not-allowed; }
-    .actions button.voted-like { background: #065f46; border-color: #10b981; color: #ecfdf5; opacity: 1; }
-    .actions button.voted-dislike { background: #7f1d1d; border-color: #ef4444; color: #fef2f2; opacity: 1; }
+    .actions button.voted-like { background: #065f46; border-color: #10b981; color: #ecfdf5; }
+    .actions button.voted-dislike { background: #7f1d1d; border-color: #ef4444; color: #fef2f2; }
+
+    /* 키워드 관리 모달 */
+    .modal-bg { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.75); z-index: 50; justify-content: center; align-items: center; padding: 16px; }
+    .modal-bg.open { display: flex; }
+    .modal { background: #1f2937; border: 1px solid #374151; border-radius: 14px; width: 100%; max-width: 420px; max-height: 80vh; display: flex; flex-direction: column; padding: 16px; }
+    .modal-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+    .modal-header h2 { font-size: 16px; color: #fff; }
+    .kw-form { display: flex; gap: 6px; margin-bottom: 12px; }
+    .kw-form input { background: #111827; border: 1px solid #374151; color: #fff; padding: 8px; border-radius: 8px; font-size: 13px; }
+    .kw-form input[type="text"] { flex: 1; }
+    .kw-form input[type="number"] { width: 70px; text-align: center; }
+    .kw-list { overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 6px; }
+    .kw-item { display: flex; justify-content: space-between; align-items: center; background: #111827; padding: 8px 10px; border-radius: 8px; font-size: 13px; }
+    .kw-btns { display: flex; gap: 4px; }
   </style>
 </head>
 <body>
   <header>
-    <h1 id="pageTitle">디메 피드</h1>
+    <div class="top-row">
+      <h1 id="pageTitle">디메 맞춤 피드</h1>
+      <div class="controls">
+        <button onclick="openKwModal()">⚙️ 키워드</button>
+        <button onclick="markAllRead()">모두 읽음</button>
+        <button onclick="init()">새로고침</button>
+      </div>
+    </div>
     <div class="controls">
       <button id="sortScore" class="active" onclick="setSort('score')">추천순</button>
       <button id="sortTime" onclick="setSort('time')">최신순</button>
       <button id="toggleUnread" onclick="toggleUnreadOnly()">안읽음만</button>
-      <button onclick="init()">새로고침</button>
     </div>
   </header>
 
   <div id="feed">로딩 중...</div>
+
+  <!-- 키워드 가중치 관리 모달 -->
+  <div id="kwModal" class="modal-bg" onclick="if(event.target===this) closeKwModal()">
+    <div class="modal">
+      <div class="modal-header">
+        <h2>키워드 가중치 직접 관리</h2>
+        <button onclick="closeKwModal()">닫기</button>
+      </div>
+      <div class="kw-form">
+        <input type="text" id="newKwInput" placeholder="단어 (예: 패딩, 연애)" />
+        <input type="number" id="newKwWeight" value="-10" />
+        <button class="active" onclick="saveCustomKeyword()">적용</button>
+      </div>
+      <div style="font-size:11px; color:#9ca3af; margin-bottom:8px;">
+        * +5 이상: 최상단 추천 / -10 이하: 피드에서 자동 차단
+      </div>
+      <div id="kwList" class="kw-list"></div>
+    </div>
+  </div>
 
   <script>
     const SUPABASE_URL = "https://kfmqoicilcunpahxgyek.supabase.co";
@@ -51,14 +90,14 @@
     let weights = {};
     let sortMode = "score";
     let unreadOnly = false;
-    // 이미 투표한 글 기록 (새로고침해도 유지)
     let votedMap = JSON.parse(localStorage.getItem("dime_voted_map") || "{}");
 
     async function init() {
       document.getElementById("feed").innerHTML = "로딩 중...";
       try {
+        const threeDaysAgo = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
         const [postRes, weightRes] = await Promise.all([
-          db.from("cafe_posts").select("*").order("created_at", { ascending: false }).limit(100),
+          db.from("cafe_posts").select("*").gte("created_at", threeDaysAgo).order("created_at", { ascending: false }).limit(150),
           db.from("cafe_weights").select("*")
         ]);
         if (postRes.error) throw postRes.error;
@@ -67,11 +106,10 @@
         posts = postRes.data || [];
         weights = {};
         (weightRes.data || []).forEach(w => { weights[w.keyword] = w.weight; });
-        document.getElementById("pageTitle").innerText = `디메 피드 (${posts.length})`;
         render();
       } catch (err) {
         document.getElementById("feed").innerHTML = 
-          `<p style="color:#f87171; padding:20px; line-height:1.5;">에러 발생:<br>${err.message || JSON.stringify(err)}</p>`;
+          `<p style="color:#f87171; padding:20px;">에러 발생:<br>${err.message || JSON.stringify(err)}</p>`;
       }
     }
 
@@ -101,18 +139,39 @@
       }
     }
 
-    async function vote(articleId, delta) {
-      // 이미 투표한 글이면 중복 실행 차단
-      if (votedMap[articleId]) return;
+    async function markAllRead() {
+      const unreadIds = posts.filter(p => !p.is_read).map(p => p.article_id);
+      if (unreadIds.length === 0) return;
+      posts.forEach(p => { p.is_read = true; });
+      render();
+      await db.from("cafe_posts").update({ is_read: true }).in("article_id", unreadIds);
+    }
 
+    // 투표: 같은 버튼 재클릭 시 취소, 반대 버튼 클릭 시 전환
+    async function vote(articleId, delta) {
       const target = posts.find(p => p.article_id === articleId);
       if (!target) return;
 
-      votedMap[articleId] = delta > 0 ? "like" : "dislike";
+      const prevVote = votedMap[articleId]; // 'like', 'dislike', or undefined
+      const newVote = delta > 0 ? "like" : "dislike";
+      let effectiveDelta = delta;
+
+      if (prevVote === newVote) {
+        // 취소
+        delete votedMap[articleId];
+        effectiveDelta = -delta;
+      } else if (prevVote) {
+        // 기존 반대 투표 취소 + 새 투표 적용 (예: -1 -> +1 이면 +2 변화)
+        votedMap[articleId] = newVote;
+        effectiveDelta = delta * 2;
+      } else {
+        votedMap[articleId] = newVote;
+      }
+
       localStorage.setItem("dime_voted_map", JSON.stringify(votedMap));
 
       const updates = (target.keywords || []).map(kw => {
-        const nextW = (weights[kw] || 0) + delta;
+        const nextW = (weights[kw] || 0) + effectiveDelta;
         weights[kw] = nextW;
         return { keyword: kw, weight: nextW };
       });
@@ -126,6 +185,53 @@
       await db.from("cafe_posts").update({ is_read: true }).eq("article_id", articleId);
     }
 
+    // 태그 클릭 시 바로 키워드 모달에 해당 단어 채우기
+    function quickEditTag(kw) {
+      openKwModal();
+      document.getElementById("newKwInput").value = kw;
+      document.getElementById("newKwWeight").value = (weights[kw] || 0) - 5;
+    }
+
+    function openKwModal() {
+      document.getElementById("kwModal").classList.add("open");
+      renderKwList();
+    }
+
+    function closeKwModal() {
+      document.getElementById("kwModal").classList.remove("open");
+      render();
+    }
+
+    async function saveCustomKeyword(kwArg, weightArg) {
+      const kw = (kwArg || document.getElementById("newKwInput").value).trim().toLowerCase();
+      const w = weightArg !== undefined ? weightArg : parseInt(document.getElementById("newKwWeight").value, 10);
+      if (!kw || isNaN(w)) return;
+
+      weights[kw] = w;
+      if (!kwArg) document.getElementById("newKwInput").value = "";
+      renderKwList();
+      await db.from("cafe_weights").upsert({ keyword: kw, weight: w });
+    }
+
+    function renderKwList() {
+      const entries = Object.entries(weights).filter(([_, w]) => w !== 0).sort((a, b) => b[1] - a[1]);
+      const listEl = document.getElementById("kwList");
+      if (entries.length === 0) {
+        listEl.innerHTML = "<p style='color:#9ca3af; font-size:12px; text-align:center; padding:20px;'>등록된 가중치 키워드가 없습니다.</p>";
+        return;
+      }
+      listEl.innerHTML = entries.map(([k, w]) => `
+        <div class="kw-item">
+          <span>#${k} <strong style="color:${w > 0 ? '#34d399' : '#f87171'}">(${w > 0 ? '+' + w : w})</strong></span>
+          <div class="kw-btns">
+            <button onclick="saveCustomKeyword('${k}', ${w + 5})">+5</button>
+            <button onclick="saveCustomKeyword('${k}', ${w - 5})">-5</button>
+            <button onclick="saveCustomKeyword('${k}', 0)">초기화</button>
+          </div>
+        </div>
+      `).join('');
+    }
+
     function render() {
       let list = posts.map(p => ({ ...p, score: calcScore(p.keywords) }));
       list = list.filter(p => p.score > -10);
@@ -135,6 +241,8 @@
         list.sort((a, b) => b.score - a.score || new Date(b.created_at) - new Date(a.created_at));
       }
 
+      document.getElementById("pageTitle").innerText = `디메 피드 (${list.length})`;
+
       const feedEl = document.getElementById("feed");
       if (list.length === 0) {
         feedEl.innerHTML = "<p style='text-align:center;color:#9ca3af;margin-top:40px;'>표시할 글이 없습니다.</p>";
@@ -143,8 +251,6 @@
 
       feedEl.innerHTML = list.map(p => {
         const myVote = votedMap[p.article_id];
-        const isVoted = Boolean(myVote);
-
         return `
         <div class="card ${p.is_read ? 'read' : ''}">
           <div class="meta">
@@ -154,20 +260,14 @@
           <a class="title" href="${p.url}" target="_blank" onclick="markRead('${p.article_id}')">${p.title}</a>
           ${p.preview && p.preview.trim() !== p.title.trim() ? `<div class="preview">${p.preview}</div>` : ''}
           <div class="tags">
-            ${(p.keywords || []).map(k => `<span class="tag">#${k} (${weights[k] || 0})</span>`).join('')}
+            ${(p.keywords || []).map(k => `<span class="tag" onclick="quickEditTag('${k}')">#${k} (${weights[k] || 0})</span>`).join('')}
           </div>
           <div class="actions">
-            <button 
-              class="btn-like ${myVote === 'like' ? 'voted-like' : ''}" 
-              onclick="vote('${p.article_id}', 1)" 
-              ${isVoted ? 'disabled' : ''}>
-              ${myVote === 'like' ? '👍 좋아요 완료' : '👍 좋아요 (+1)'}
+            <button class="btn-like ${myVote === 'like' ? 'voted-like' : ''}" onclick="vote('${p.article_id}', 1)">
+              ${myVote === 'like' ? '👍 좋아요 (취소)' : '👍 좋아요 (+1)'}
             </button>
-            <button 
-              class="btn-dislike ${myVote === 'dislike' ? 'voted-dislike' : ''}" 
-              onclick="vote('${p.article_id}', -1)" 
-              ${isVoted ? 'disabled' : ''}>
-              ${myVote === 'dislike' ? '👎 싫어요 완료' : '👎 싫어요 (-1)'}
+            <button class="btn-dislike ${myVote === 'dislike' ? 'voted-dislike' : ''}" onclick="vote('${p.article_id}', -1)">
+              ${myVote === 'dislike' ? '👎 싫어요 (취소)' : '👎 싫어요 (-1)'}
             </button>
           </div>
         </div>
