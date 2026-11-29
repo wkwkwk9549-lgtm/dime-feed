@@ -302,9 +302,14 @@
         const myVote = votedMap[p.article_id];
         return `
         <div class="card ${p.is_read ? 'read' : ''}">
-          <div class="meta">
+     <div class="meta">
             <span class="score ${p.score < 0 ? 'neg' : ''}">
-              점수: ${p.score}점 ${p.bonus_score > 0 ? `<span style="color:#fb923c;">(🔥+${p.bonus_score})</span>` : ''} · 👤 ${p.author || '익명'}
+              점수: ${p.score}점 ${p.bonus_score > 0 ? `<span style="color:#fb923c;">(🔥+${p.bonus_score})</span>` : ''} · 
+              <span 
+                style="${p.author && p.author !== '익명' ? 'cursor:pointer; text-decoration:underline; text-underline-offset:3px; color:#fbbf24;' : ''}"
+                onclick="${p.author && p.author !== '익명' ? `quickEditTag('작성자:${p.author.replace(/'/g, "\\'")}')` : ''}">
+                👤 ${p.author || '익명'}
+              </span>
             </span>
             <span>${new Date(p.created_at).toLocaleTimeString('ko-KR', {hour: '2-digit', minute:'2-digit'})}</span>
           </div>
