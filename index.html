@@ -113,8 +113,9 @@
       }
     }
 
-    function calcScore(keywords) {
-      return (keywords || []).reduce((sum, kw) => sum + (weights[kw] || 0), 0);
+   function calcScore(post) {
+      const kwScore = (post.keywords || []).reduce((sum, kw) => sum + (weights[kw] || 0), 0);
+      return kwScore + (post.bonus_score || 0);
     }
 
     function setSort(mode) {
@@ -256,6 +257,10 @@
         <div class="card ${p.is_read ? 'read' : ''}">
           <div class="meta">
             <span class="score ${p.score < 0 ? 'neg' : ''}">점수: ${p.score}점 · 👤 ${p.author || '익명'}</span>
+            <span>${new Date(p.created_at).toLocaleTimeString('ko-KR', {hour: '2-digit', minute:'2-digit'})}</span>
+        <span class="score ${p.score < 0 ? 'neg' : ''}">
+              점수: ${p.score}점 ${p.bonus_score > 0 ? `<span style="color:#fb923c;">(🔥+${p.bonus_score})</span>` : ''} · 👤 ${p.author || '익명'}
+            </span>
             <span>${new Date(p.created_at).toLocaleTimeString('ko-KR', {hour: '2-digit', minute:'2-digit'})}</span>
           </div>
           <a class="title" href="${p.url}" target="_blank" onclick="markRead('${p.article_id}')">${p.title}</a>
