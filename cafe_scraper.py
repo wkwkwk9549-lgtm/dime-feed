@@ -246,24 +246,14 @@ def run():
             if not info.get("is_read") and aid not in current_board_ids and info.get("author") != "익명"
         ]
         for aid, old_author in recent_unread[:3]:
-                    deleted_flag = False
-        def on_del_dialog(dialog):
-            nonlocal deleted_flag
-            if "삭제" in dialog.message or "존재하지" in dialog.message:
-                deleted_flag = True
-            dialog.dismiss()
-        page.on("dialog", on_del_dialog)
-     # cafe_scraper.py 256번째 줄 부근 수정
-        try:
-            page.wait_for_timeout(800)  # 연속 요청 차단 방지용 0.8초 대기
-            page.goto(
-            f"https://cafe.naver.com/f-e/cafes/11262350/articles/{aid}",
-            wait_until="domcontentloaded",
-            timeout=30000
-        )
-      except Exception as e:
-          print(f"[건너뜀] 게시글 {aid} 접속 중단/실패: {e}")
-          body_txt = ""
+             deleted_flag = False
+     def on_del_dialog(dialog):
+         nonlocal deleted_flag
+         if "삭제" in dialog.message or "존재하지" in dialog.message:
+             deleted_flag = True
+         dialog.dismiss()
+     page.on("dialog", on_del_dialog)
+     body_txt = ""
      try:
          time.sleep(0.8)
          page.goto(f"https://cafe.naver.com/f-e/cafes/11262350/articles/{aid}", wait_until="domcontentloaded", timeout=30000)
