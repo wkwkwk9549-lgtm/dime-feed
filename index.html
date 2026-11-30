@@ -15,6 +15,7 @@
     button { background: #1f2937; color: #e5e7eb; border: 1px solid #374151; padding: 6px 9px; border-radius: 8px; font-size: 12px; cursor: pointer; }
     button:disabled { opacity: 0.45; cursor: not-allowed; }
     button.active { background: #2563eb; border-color: #3b82f6; color: #fff; font-weight: 600; }
+    button.auto-on { background: #065f46; border-color: #10b981; color: #ecfdf5; font-weight: 600; }
 
     /* 진행 상태 배너 */
     .scraper-banner { display: none; background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; }
@@ -58,9 +59,10 @@
     <div class="top-row">
       <h1 id="pageTitle">디메 맞춤 피드</h1>
       <div class="controls">
+        <button id="autoLoopBtn" class="auto-on" onclick="toggleAutoLoop()">🔄 자동갱신 ON</button>
         <button onclick="openKwModal()">⚙️ 키워드</button>
         <button onclick="markAllRead()">모두 읽음</button>
-        <button id="refreshBtn" onclick="init()">새로고침</button>
+        <button id="refreshBtn" onclick="manualRefresh()">새로고침</button>
       </div>
     </div>
     <div class="controls">
@@ -73,7 +75,7 @@
   <div id="scraperBanner" class="scraper-banner">
     <div class="scraper-top">
       <span id="scraperStep" class="scraper-step">수집 준비 중...</span>
-      <span id="scraperTimer" class="scraper-timer">경과 0초 · 약 50초 남음</span>
+      <span id="scraperTimer" class="scraper-timer">경과 0초 · 약 45초 남음</span>
     </div>
     <div class="scraper-track">
       <div id="scraperFill" class="scraper-fill"></div>
@@ -111,8 +113,11 @@
     let GITHUB_TOKEN = localStorage.getItem("dime_gh_token") || "";
     let lastTriggerTime = 0;
 
-    // 진행 상태 추적 변수
+    // 진행 상태 및 자동 반복 설정
     const EXPECTED_TOTAL_SEC = 45;
+    const AUTO_REPEAT_GAP_MS = 3000; // 이전 수집 완료 후 25초(25000) 뒤 다음 자동 수집 시작
+    let autoLoopEnabled = localStorage.getItem("dime_auto_loop") !== "false";
+    let lastFinishedTime = 0;
     let localBootStart = 0;
     let wasRunning = false;
     let pollCounter = 0;
@@ -124,6 +129,26 @@
     let unreadOnly = false;
     let votedMap = JSON.parse(localStorage.getItem("dime_voted_map") || "{}");
 
+    function updateAutoBtnUI() {
+      const btn = document.getElementById("autoLoopBtn");
+      if (autoLoopEnabled) {
+        btn.classList.add("auto-on");
+        btn.innerText = "🔄 자동갱신 ON";
+      } else {
+        btn.classList.remove("auto-on");
+        btn.innerText = "⏸ 자동갱신 OFF";
+      }
+    }
+
+    function toggleAutoLoop() {
+      autoLoopEnabled = !autoLoopEnabled;
+      localStorage.setItem("dime_auto_loop", String(autoLoopEnabled));
+      updateAutoBtnUI();
+      if (autoLoopEnabled && !wasRunning) {
+        triggerScrape(true);
+      }
+    }
+
     function formatSec(sec) {
       if (sec < 60) return `${sec}초`;
       const m = Math.floor(sec / 60);
@@ -131,8 +156,9 @@
       return s > 0 ? `${m}분 ${s}초` : `${m}분`;
     }
 
-    async function triggerScrape() {
+    async function triggerScrape(isAuto = false) {
       if (!GITHUB_TOKEN) {
+        if (isAuto) return;
         const input = prompt("새로고침 시 자동 수집을 위한 GitHub 토큰(github_pat_...)을 입력하세요.\n(최초 1회만 입력하면 기기에 저장됩니다)");
         if (input && input.trim()) {
           GITHUB_TOKEN = input.trim();
@@ -144,6 +170,7 @@
 
       const now = Date.now();
       if (now - lastTriggerTime < 45000) return;
+      if (wasRunning) return;
       lastTriggerTime = now;
 
       const refreshBtn = document.getElementById("refreshBtn");
@@ -154,7 +181,9 @@
       wasRunning = true;
       const banner = document.getElementById("scraperBanner");
       banner.classList.add("show");
-      document.getElementById("scraperStep").innerText = "GitHub 서버 부팅 중...";
+      document.getElementById("scraperStep").innerText = isAuto
+        ? "자동 갱신: 서버 부팅 중..."
+        : "GitHub 서버 부팅 중...";
       document.getElementById("scraperFill").style.width = "10%";
 
       try {
@@ -193,6 +222,7 @@
       }
     }
 
+    // 1초마다 타이머 갱신 + 2초마다 상태 조회 + 화면 활성 시 자동 반복 트리거
     setInterval(async () => {
       pollCounter++;
       if (pollCounter % 2 === 1) {
@@ -246,8 +276,9 @@
       } else if (wasRunning && latestStatus.status === "idle") {
         wasRunning = false;
         localBootStart = 0;
+        lastFinishedTime = now;
         stepEl.innerText = "✅ 새 글 반영 완료!";
-        timerEl.innerText = "업데이트됨";
+        timerEl.innerText = autoLoopEnabled ? "25초 후 다음 갱신" : "업데이트됨";
         fillEl.style.width = "100%";
 
         const refreshBtn = document.getElementById("refreshBtn");
@@ -255,9 +286,27 @@
         refreshBtn.innerText = "새로고침";
 
         await loadDataOnly();
-        setTimeout(() => { banner.classList.remove("show"); }, 2500);
+        setTimeout(() => {
+          if (!wasRunning) banner.classList.remove("show");
+        }, 2500);
+
+      } else if (!isRunning && autoLoopEnabled && document.visibilityState === "visible") {
+        // 웹 화면이 켜져 있는 동안 완료 후 25초가 지나면 자동으로 다음 수집 시작
+        if (lastFinishedTime > 0 && (now - lastFinishedTime >= AUTO_REPEAT_GAP_MS)) {
+          triggerScrape(true);
+        }
       }
     }, 1000);
+
+    // 다른 탭에 갔다가 다시 이 화면을 열면 즉시 갱신
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") {
+        loadDataOnly();
+        if (autoLoopEnabled && !wasRunning && (Date.now() - lastFinishedTime >= AUTO_REPEAT_GAP_MS)) {
+          triggerScrape(true);
+        }
+      }
+    });
 
     async function loadDataOnly() {
       try {
@@ -279,10 +328,16 @@
       }
     }
 
+    async function manualRefresh() {
+      await loadDataOnly();
+      triggerScrape(false);
+    }
+
     async function init() {
+      updateAutoBtnUI();
       document.getElementById("feed").innerHTML = "로딩 중...";
       await loadDataOnly();
-      triggerScrape();
+      triggerScrape(false);
     }
 
     function calcScore(post) {
