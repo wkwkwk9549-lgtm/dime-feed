@@ -8,7 +8,7 @@ from playwright.sync_api import sync_playwright
 from supabase import create_client, Client
 
 # ================= [사용자 설정 영역] =================
-CAFE_BOARD_URL = "https://cafe.naver.com/f-e/cafes/11262350/menus/0?viewType=L"
+CAFE_BOARD_URL = "https://cafe.naver.com/f-e/cafes/11262350/menus/0?viewType=L&pageSize=50"
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "https://kfmqoicilcunpahxgyek.supabase.co")
 SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtmbXFvaWNpbGN1bnBhaHhneWVrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU2ODY0NDcsImV4cCI6MjExMTI2MjQ0N30.s-amBbpBGMSVTMtaiQGVVwVBd8oxXGPGLfLgKwGFhB8")
 AUTH_FILE = "naver_auth.json"
@@ -193,7 +193,7 @@ def run():
                 elif bonus_score > 0:
                     supabase.table("cafe_posts").update({"bonus_score": bonus_score}).eq("article_id", article_id).execute()
 
-                if len(targets) >= 15:
+                if len(targets) >= 35:
                     break
 
             total_new = len(targets)
