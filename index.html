@@ -13,7 +13,18 @@
     h1 { font-size: 16px; font-weight: 700; color: #60a5fa; }
     .controls { display: flex; gap: 5px; flex-wrap: wrap; }
     button { background: #1f2937; color: #e5e7eb; border: 1px solid #374151; padding: 6px 9px; border-radius: 8px; font-size: 12px; cursor: pointer; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
     button.active { background: #2563eb; border-color: #3b82f6; color: #fff; font-weight: 600; }
+
+    /* 진행 상태 배너 */
+    .scraper-banner { display: none; background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; }
+    .scraper-banner.show { display: block; }
+    .scraper-top { display: flex; justify-content: space-between; align-items: center; font-size: 12px; margin-bottom: 6px; gap: 8px; }
+    .scraper-step { color: #93c5fd; font-weight: 600; }
+    .scraper-timer { color: #fbbf24; font-weight: 600; white-space: nowrap; }
+    .scraper-track { width: 100%; height: 6px; background: #0f172a; border-radius: 999px; overflow: hidden; }
+    .scraper-fill { width: 10%; height: 100%; background: linear-gradient(90deg, #3b82f6, #60a5fa); transition: width 0.4s ease; }
+
     .card { background: #1f2937; border-radius: 12px; padding: 14px; margin-bottom: 12px; border: 1px solid #374151; transition: opacity 0.2s; }
     .card.read { opacity: 0.55; }
     .meta { display: flex; justify-content: space-between; font-size: 11px; color: #9ca3af; margin-bottom: 6px; }
@@ -49,7 +60,7 @@
       <div class="controls">
         <button onclick="openKwModal()">⚙️ 키워드</button>
         <button onclick="markAllRead()">모두 읽음</button>
-        <button onclick="init()">새로고침</button>
+        <button id="refreshBtn" onclick="init()">새로고침</button>
       </div>
     </div>
     <div class="controls">
@@ -58,6 +69,17 @@
       <button id="toggleUnread" onclick="toggleUnreadOnly()">안읽음만</button>
     </div>
   </header>
+
+  <!-- 크롤러 실시간 진행 상태 및 남은 시간 배너 -->
+  <div id="scraperBanner" class="scraper-banner">
+    <div class="scraper-top">
+      <span id="scraperStep" class="scraper-step">수집 준비 중...</span>
+      <span id="scraperTimer" class="scraper-timer">경과 0초 · 약 1분 20초 남음</span>
+    </div>
+    <div class="scraper-track">
+      <div id="scraperFill" class="scraper-fill"></div>
+    </div>
+  </div>
 
   <div id="feed">로딩 중...</div>
 
@@ -90,11 +112,25 @@
     let GITHUB_TOKEN = localStorage.getItem("dime_gh_token") || "";
     let lastTriggerTime = 0;
 
+    // 진행 상태 추적 변수
+    const EXPECTED_TOTAL_SEC = 80; // GitHub Actions 부팅(약 40초) + 스크래핑(약 40초) 평균 시간
+    let localBootStart = 0;
+    let wasRunning = false;
+    let pollCounter = 0;
+    let latestStatus = null;
+
     let posts = [];
     let weights = {};
     let sortMode = "score";
     let unreadOnly = false;
     let votedMap = JSON.parse(localStorage.getItem("dime_voted_map") || "{}");
+
+    function formatSec(sec) {
+      if (sec < 60) return `${sec}초`;
+      const m = Math.floor(sec / 60);
+      const s = sec % 60;
+      return s > 0 ? `${m}분 ${s}초` : `${m}분`;
+    }
 
     async function triggerScrape() {
       if (!GITHUB_TOKEN) {
@@ -111,8 +147,17 @@
       if (now - lastTriggerTime < 45000) return;
       lastTriggerTime = now;
 
-      const titleEl = document.getElementById("pageTitle");
-      titleEl.innerText = "새 글 수집 중 (약 30초)... 🔄";
+      const refreshBtn = document.getElementById("refreshBtn");
+      refreshBtn.disabled = true;
+      refreshBtn.innerText = "수집 중...";
+
+      // 즉시 배너 표시 및 타이머 시작
+      localBootStart = now;
+      wasRunning = true;
+      const banner = document.getElementById("scraperBanner");
+      banner.classList.add("show");
+      document.getElementById("scraperStep").innerText = "서버 부팅 및 브라우저 준비 중...";
+      document.getElementById("scraperFill").style.width = "10%";
 
       try {
         const res = await fetch(`https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/actions/workflows/${WORKFLOW_FILE}/dispatches`, {
@@ -126,18 +171,94 @@
         });
 
         if (res.status === 204) {
-          setTimeout(async () => {
-            await loadDataOnly();
-          }, 32000);
-        } else if (res.status === 401 || res.status === 403) {
-          localStorage.removeItem("dime_gh_token");
-          GITHUB_TOKEN = "";
-          render();
+          // 45초 뒤 버튼 재활성화 (연속 클릭 방지)
+          setTimeout(() => {
+            refreshBtn.disabled = false;
+            refreshBtn.innerText = "새로고침";
+          }, 45000);
+        } else {
+          if (res.status === 401 || res.status === 403) {
+            localStorage.removeItem("dime_gh_token");
+            GITHUB_TOKEN = "";
+          }
+          localBootStart = 0;
+          wasRunning = false;
+          banner.classList.remove("show");
+          refreshBtn.disabled = false;
+          refreshBtn.innerText = "새로고침";
         }
       } catch (e) {
-        render();
+        localBootStart = 0;
+        wasRunning = false;
+        banner.classList.remove("show");
+        refreshBtn.disabled = false;
+        refreshBtn.innerText = "새로고침";
       }
     }
+
+    // 1초마다 타이머 갱신 + 2초마다 Supabase scraper_status 조회
+    setInterval(async () => {
+      pollCounter++;
+      if (pollCounter % 2 === 1) {
+        const { data } = await db.from("scraper_status").select("*").eq("id", 1).single();
+        if (data) latestStatus = data;
+      }
+
+      if (!latestStatus) return;
+
+      const now = Date.now();
+      const banner = document.getElementById("scraperBanner");
+      const stepEl = document.getElementById("scraperStep");
+      const timerEl = document.getElementById("scraperTimer");
+      const fillEl = document.getElementById("scraperFill");
+
+      // 파이썬이 비정상 종료되어 running에 멈춘 경우(5분 초과) 안전 해제
+      const updatedMs = latestStatus.updated_at ? new Date(latestStatus.updated_at).getTime() : 0;
+      const isStale = latestStatus.status === "running" && (now - updatedMs > 300000);
+
+      const isBooting = localBootStart > 0 && (now - localBootStart < 55000) && latestStatus.status !== "running";
+      const isRunning = (!isStale && latestStatus.status === "running") || isBooting;
+
+      if (isRunning) {
+        wasRunning = true;
+        banner.classList.add("show");
+
+        let startMs = localBootStart || now;
+        if (latestStatus.status === "running" && latestStatus.started_at) {
+          const pyStartMs = new Date(latestStatus.started_at).getTime();
+          startMs = localBootStart > 0 ? Math.min(localBootStart, pyStartMs - 38000) : (pyStartMs - 38000);
+        }
+
+        const elapsed = Math.max(1, Math.floor((now - startMs) / 1000));
+        const remain = Math.max(0, EXPECTED_TOTAL_SEC - elapsed);
+
+        if (latestStatus.status === "running") {
+          stepEl.innerText = latestStatus.step_message || "새 글 수집 중...";
+          fillEl.style.width = `${Math.max(15, latestStatus.progress || 20)}%`;
+        } else {
+          stepEl.innerText = "GitHub 서버 부팅 중 (약 40초 소요)...";
+          fillEl.style.width = `${Math.min(30, 8 + Math.floor(elapsed * 0.5))}%`;
+        }
+
+        timerEl.innerText = remain > 0
+          ? `경과 ${formatSec(elapsed)} · 약 ${formatSec(remain)} 남음`
+          : `경과 ${formatSec(elapsed)} · 마무리 중...`;
+
+      } else if (wasRunning && latestStatus.status === "idle") {
+        wasRunning = false;
+        localBootStart = 0;
+        stepEl.innerText = "✅ 새 글 반영 완료!";
+        timerEl.innerText = "업데이트됨";
+        fillEl.style.width = "100%";
+
+        const refreshBtn = document.getElementById("refreshBtn");
+        refreshBtn.disabled = false;
+        refreshBtn.innerText = "새로고침";
+
+        await loadDataOnly();
+        setTimeout(() => { banner.classList.remove("show"); }, 2500);
+      }
+    }, 1000);
 
     async function loadDataOnly() {
       try {
@@ -235,7 +356,7 @@
       await db.from("cafe_posts").update({ is_read: true }).eq("article_id", articleId);
     }
 
-  function quickEditTag(kw) {
+    function quickEditTag(kw) {
       openKwModal();
       document.getElementById("newKwInput").value = kw;
       document.getElementById("newKwWeight").value = kw.startsWith("작성자:") ? -10 : (weights[kw] || 0) - 5;
@@ -298,11 +419,11 @@
         return;
       }
 
-     feedEl.innerHTML = list.map(p => {
+      feedEl.innerHTML = list.map(p => {
         const myVote = votedMap[p.article_id];
         return `
         <div class="card ${p.is_read ? 'read' : ''}">
-        <div class="meta">
+          <div class="meta">
             <span class="score ${p.score < 0 ? 'neg' : ''}">
               점수: ${p.score}점 ${p.bonus_score > 0 ? `<span style="color:#fb923c;">(🔥+${p.bonus_score})</span>` : ''} · 
               <span 
