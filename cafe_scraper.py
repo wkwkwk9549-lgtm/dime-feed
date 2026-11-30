@@ -15,7 +15,19 @@ AUTH_FILE = "naver_auth.json"
 # ======================================================
 
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
-
+def update_status(status: str, message: str, progress: int, reset_start: bool = False):
+    payload = {
+        "status": status,
+        "step_message": message,
+        "progress": progress,
+        "updated_at": datetime.now(timezone.utc).isoformat()
+    }
+    if reset_start:
+        payload["started_at"] = datetime.now(timezone.utc).isoformat()
+    try:
+        supabase.table("scraper_status").update(payload).eq("id", 1).execute()
+    except Exception as e:
+        print(f"[상태 업데이트 실패] {e}")
 STOPWORDS = {
     "오늘", "내일", "어제", "지금", "방금", "진짜", "정말", "너무", "그냥", "혹시", "질문", "문의",
     "입니다", "있습니다", "합니다", "하는", "있는", "없는", "같아요", "감사합니다", "고맙습니다",
