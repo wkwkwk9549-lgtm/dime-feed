@@ -70,11 +70,10 @@
     </div>
   </header>
 
-  <!-- 크롤러 실시간 진행 상태 및 남은 시간 배너 -->
   <div id="scraperBanner" class="scraper-banner">
     <div class="scraper-top">
       <span id="scraperStep" class="scraper-step">수집 준비 중...</span>
-      <span id="scraperTimer" class="scraper-timer">경과 0초 · 약 1분 20초 남음</span>
+      <span id="scraperTimer" class="scraper-timer">경과 0초 · 약 50초 남음</span>
     </div>
     <div class="scraper-track">
       <div id="scraperFill" class="scraper-fill"></div>
@@ -113,11 +112,11 @@
     let lastTriggerTime = 0;
 
     // 진행 상태 추적 변수
-    const EXPECTED_TOTAL_SEC = 80; // GitHub Actions 부팅(약 40초) + 스크래핑(약 40초) 평균 시간
+    const EXPECTED_TOTAL_SEC = 50;
     let localBootStart = 0;
     let wasRunning = false;
     let pollCounter = 0;
-    let latestStatus = null;
+    let latestStatus = { status: "idle", step_message: "", progress: 0 };
 
     let posts = [];
     let weights = {};
@@ -151,12 +150,11 @@
       refreshBtn.disabled = true;
       refreshBtn.innerText = "수집 중...";
 
-      // 즉시 배너 표시 및 타이머 시작
       localBootStart = now;
       wasRunning = true;
       const banner = document.getElementById("scraperBanner");
       banner.classList.add("show");
-      document.getElementById("scraperStep").innerText = "서버 부팅 및 브라우저 준비 중...";
+      document.getElementById("scraperStep").innerText = "GitHub 서버 부팅 중...";
       document.getElementById("scraperFill").style.width = "10%";
 
       try {
@@ -171,7 +169,6 @@
         });
 
         if (res.status === 204) {
-          // 45초 뒤 버튼 재활성화 (연속 클릭 방지)
           setTimeout(() => {
             refreshBtn.disabled = false;
             refreshBtn.innerText = "새로고침";
@@ -196,23 +193,13 @@
       }
     }
 
-// 진행 상태 추적 변수
-    const EXPECTED_TOTAL_SEC = 50; // 캐시 적용 기준 평균 소요 시간 (초)
-    let localBootStart = 0;
-    let wasRunning = false;
-    let pollCounter = 0;
-    let latestStatus = { status: "idle", step_message: "", progress: 0 };
-
-    // 1초마다 타이머·게이지 즉시 갱신 + 2초마다 Supabase 상태 조회
     setInterval(async () => {
       pollCounter++;
       if (pollCounter % 2 === 1) {
         try {
           const { data } = await db.from("scraper_status").select("*").eq("id", 1).single();
           if (data) latestStatus = data;
-        } catch (e) {
-          // 테이블 미생성/조회 지연 시에도 타이머는 계속 동작
-        }
+        } catch (e) {}
       }
 
       const now = Date.now();
@@ -223,8 +210,6 @@
 
       const updatedMs = latestStatus.updated_at ? new Date(latestStatus.updated_at).getTime() : 0;
       const isStale = latestStatus.status === "running" && (now - updatedMs > 300000);
-
-      // 수동 실행 직후 60초 동안은 DB 응답과 관계없이 즉시 타이머 가동
       const isBooting = localBootStart > 0 && (now - localBootStart < 60000) && latestStatus.status !== "running";
       const isRunning = (!isStale && latestStatus.status === "running") || isBooting;
 
@@ -240,8 +225,6 @@
 
         const elapsed = Math.max(1, Math.floor((now - startMs) / 1000));
         const remain = Math.max(0, EXPECTED_TOTAL_SEC - elapsed);
-
-        // 시간 비율 기반 게이지 + 파이썬 실제 진행률 중 더 큰 값으로 부드럽게 증가
         const timePercent = Math.min(92, Math.floor((elapsed / EXPECTED_TOTAL_SEC) * 90) + 8);
         const targetPercent = latestStatus.status === "running"
           ? Math.max(timePercent, latestStatus.progress || 20)
@@ -291,7 +274,7 @@
         (weightRes.data || []).forEach(w => { weights[w.keyword] = w.weight; });
         render();
       } catch (err) {
-        document.getElementById("feed").innerHTML = 
+        document.getElementById("feed").innerHTML =
           `<p style="color:#f87171; padding:20px;">에러 발생:<br>${err.message || JSON.stringify(err)}</p>`;
       }
     }
