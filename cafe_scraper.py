@@ -253,14 +253,17 @@ def run():
                 deleted_flag = True
             dialog.dismiss()
         page.on("dialog", on_del_dialog)
-        try:
-            time.sleep(0.8)
-            page.goto(f"https://cafe.naver.com/f-e/cafes/11262350/articles/{aid}", wait_until="domcontentloaded", timeout=30000)
-            time.sleep(1.5)
-            body_txt = page.locator("body").inner_text()
-        except Exception as e:
-            print(f"[건너뜀] 삭제 체크 중 접속 중단 ({aid}): {e}")
-            continue
+     # cafe_scraper.py 256번째 줄 부근 수정
+try:
+    page.wait_for_timeout(800)  # 연속 요청 차단 방지용 0.8초 대기
+    page.goto(
+        f"https://cafe.naver.com/f-e/cafes/11262350/articles/{aid}",
+        wait_until="domcontentloaded",
+        timeout=30000
+    )
+except Exception as e:
+    print(f"[건너뜀] 게시글 {aid} 접속 중단/실패: {e}")
+    continue
         finally:
             page.remove_listener("dialog", on_del_dialog)
 
