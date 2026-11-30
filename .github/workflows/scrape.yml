@@ -22,10 +22,27 @@ jobs:
         with:
           python-version: '3.11'
 
+      # 1. pip 패키지 캐시
+      - name: Cache pip packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-playwright-supabase
+
+      # 2. Playwright 브라우저 바이너리 캐시
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-1.65.2
+
       - name: Install dependencies
         run: |
           pip install playwright supabase
-          playwright install chromium
+          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
+            playwright install chromium --only-shell
+          fi
 
       - name: Run cafe scraper
         env:
