@@ -246,23 +246,23 @@ def run():
             if not info.get("is_read") and aid not in current_board_ids and info.get("author") != "익명"
         ]
         for aid, old_author in recent_unread[:3]:
-             deleted_flag = False
-     def on_del_dialog(dialog):
-         nonlocal deleted_flag
-         if "삭제" in dialog.message or "존재하지" in dialog.message:
-             deleted_flag = True
-         dialog.dismiss()
-     page.on("dialog", on_del_dialog)
-     body_txt = ""
-     try:
-         time.sleep(0.8)
-         page.goto(f"https://cafe.naver.com/f-e/cafes/11262350/articles/{aid}", wait_until="domcontentloaded", timeout=30000)
-         time.sleep(1.5)
-         body_txt = page.locator("body").inner_text()
-     except Exception as e:
-         print(f"[건너뜀] 삭제 체크 중 접속 중단 ({aid}): {e}")
-     finally:
-         page.remove_listener("dialog", on_del_dialog)
+            deleted_flag = False
+            def on_del_dialog(dialog):
+                nonlocal deleted_flag
+                if "삭제" in dialog.message or "존재하지" in dialog.message:
+                    deleted_flag = True
+                dialog.dismiss()
+            page.on("dialog", on_del_dialog)
+            body_txt = ""
+        try:
+            time.sleep(0.8)
+            page.goto(f"https://cafe.naver.com/f-e/cafes/11262350/articles/{aid}", wait_until="domcontentloaded", timeout=30000)
+            time.sleep(1.5)
+            body_txt = page.locator("body").inner_text()
+        except Exception as e:
+            print(f"[건너뜀] 삭제 체크 중 접속 중단 ({aid}): {e}")
+        finally:
+            page.remove_listener("dialog", on_del_dialog)
 
         if deleted_flag or "삭제되었거나 없는 게시글" in body_txt:
             penalize_deleted_author(old_author)
