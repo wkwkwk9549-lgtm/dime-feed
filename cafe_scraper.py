@@ -15,6 +15,7 @@ AUTH_FILE = "naver_auth.json"
 # ======================================================
 
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
+
 def update_status(status: str, message: str, progress: int, reset_start: bool = False):
     payload = {
         "status": status,
@@ -28,6 +29,7 @@ def update_status(status: str, message: str, progress: int, reset_start: bool = 
         supabase.table("scraper_status").update(payload).eq("id", 1).execute()
     except Exception as e:
         print(f"[상태 업데이트 실패] {e}")
+
 STOPWORDS = {
     "오늘", "내일", "어제", "지금", "방금", "진짜", "정말", "너무", "그냥", "혹시", "질문", "문의",
     "입니다", "있습니다", "합니다", "하는", "있는", "없는", "같아요", "감사합니다", "고맙습니다",
@@ -79,7 +81,6 @@ def penalize_deleted_author(author):
     print(f"   [글삭튀 감점] {author} ({curr_w} -> {new_w})")
 
 def get_storage_state():
-    # GitHub Actions 환경변수 우선 확인, 없으면 로컬 파일 사용
     env_auth = os.environ.get("NAVER_AUTH_JSON")
     if env_auth:
         return json.loads(env_auth)
@@ -87,205 +88,236 @@ def get_storage_state():
         return AUTH_FILE
     return None
 
+def block_heavy_resources(route):
+    if route.request.resource_type in ["image", "media", "font", "stylesheet"]:
+        route.abort()
+    else:
+        route.continue_()
+
 def run():
     storage = get_storage_state()
     if not storage:
         print(f"[오류] {AUTH_FILE} 또는 NAVER_AUTH_JSON 설정이 없습니다.")
         return
 
+    update_status("running", "1/4. 기존 글 목록 조회 중...", 25, reset_start=True)
     print("1. Supabase 기존 글 목록 조회 중...")
     res = supabase.table("cafe_posts").select("article_id, author, is_read").order("created_at", desc=True).limit(300).execute()
     seen_map = {row["article_id"]: row for row in res.data}
 
-    with sync_playwright() as p:
-        print("2. 브라우저 실행 및 카페 접속 중...")
-        browser = p.chromium.launch(headless=True)
-        context = browser.new_context(storage_state=storage)
-        page = context.new_page()
-        
-        page.goto(CAFE_BOARD_URL, wait_until="domcontentloaded")
-        time.sleep(3)
+    try:
+        with sync_playwright() as p:
+            update_status("running", "2/4. 카페 게시판 접속 중...", 40)
+            print("2. 브라우저 실행 및 카페 접속 중...")
+            browser = p.chromium.launch(headless=True)
+            context = browser.new_context(storage_state=storage)
+            context.route("**/*", block_heavy_resources)
+            page = context.new_page()
 
-        if "nid.naver.com" in page.url:
-            print("[경고] 네이버 로그인 세션 만료! save_login.py로 세션을 갱신해 주세요.")
-            browser.close()
-            return
-        
-        target_container = page.frame(name="cafe_main") or page
-        links = target_container.locator("a[href*='/articles/'], a.article").all()
-        
-        targets = []
-        temp_seen = set()
-        current_board_ids = set()
-        
-        for link in links:
-            href = link.get_attribute("href")
-            if not href:
-                continue
-            
-            m = re.search(r"/articles/(\d+)", href) or re.search(r"articleid=(\d+)", href)
-            if not m:
-                continue
-            article_id = m.group(1)
-            current_board_ids.add(article_id)
+            page.goto(CAFE_BOARD_URL, wait_until="domcontentloaded", timeout=20000)
 
-            parent_tr = link.locator("xpath=ancestor::tr[1]")
-            author = "익명"
-            comment_cnt = 0
-            view_cnt = 0
+            if "nid.naver.com" in page.url:
+                print("[경고] 네이버 로그인 세션 만료! save_login.py로 세션을 갱신해 주세요.")
+                browser.close()
+                update_status("idle", "로그인 세션 만료", 100)
+                return
 
-            if parent_tr.count() > 0:
-                tr_class = parent_tr.get_attribute("class") or ""
-                if "notice" in tr_class.lower():
-                    continue
-                first_td = parent_tr.locator("td").first
-                if first_td.count() > 0 and any(k in first_td.inner_text() for k in ("공지", "필독")):
-                    continue
-                
-                # 작성자 추출
-                author_loc = parent_tr.locator(".td_name a, [class*='nickname'], [class*='writer'], td:nth-child(3)")
-                if author_loc.count() > 0:
-                    raw_author = re.sub(r"\s+", " ", author_loc.first.inner_text()).strip()
-                    if raw_author and not raw_author.isdigit():
-                        author = raw_author
-
-                # 댓글 수 추출 ([12] 또는 num 클래스)
-                cmt_loc = parent_tr.locator("a.cmt, [class*='comment'], [class*='cmt']")
-                if cmt_loc.count() > 0:
-                    cmt_match = re.search(r"\d+", cmt_loc.first.inner_text())
-                    if cmt_match:
-                        comment_cnt = int(cmt_match.group())
-
-                # 조회수 추출
-                view_loc = parent_tr.locator(".td_view, [class*='view'], td:nth-child(5)")
-                if view_loc.count() > 0:
-                    view_txt = view_loc.first.inner_text().replace(",", "").strip()
-                    if view_txt.isdigit():
-                        view_cnt = int(view_txt)
-
-            title = re.sub(r"\s+", " ", link.inner_text()).strip()
-            if len(title) < 2 or title.isdigit() or article_id in temp_seen:
-                continue
-            if any(nk in title for nk in NOTICE_KEYWORDS):
-                continue
-            
-            temp_seen.add(article_id)
-            bonus_score = calc_hot_bonus(comment_cnt, view_cnt)
-
-            if article_id not in seen_map:
-                clean_url = f"https://cafe.naver.com/f-e/cafes/11262350/articles/{article_id}"
-                targets.append((article_id, title, author, bonus_score, clean_url))
-            elif bonus_score > 0:
-                # 이미 수집된 글이라도 화제글이 되었으면 보너스 점수만 갱신
-                supabase.table("cafe_posts").update({"bonus_score": bonus_score}).eq("article_id", article_id).execute()
-            
-            if len(targets) >= 15:
-                break
-
-        print(f"3. 수집 대상 새 글: {len(targets)}개")
-
-        for article_id, title, author, bonus_score, full_url in reversed(targets):
-            is_deleted = False
-            def handle_dialog(dialog):
-                nonlocal is_deleted
-                if "삭제" in dialog.message or "존재하지" in dialog.message:
-                    is_deleted = True
-                dialog.dismiss()
-
-            page.on("dialog", handle_dialog)
-            page.goto(full_url, wait_until="domcontentloaded")
-            time.sleep(1.5)
-            page.remove_listener("dialog", handle_dialog)
-
-            if is_deleted:
-                penalize_deleted_author(author)
-                continue
-
-            post_container = page.frame(name="cafe_main") or page
+            # 고정 3초 대기 대신 게시글 링크가 뜨면 즉시 진행
+            target_container = page.frame(name="cafe_main") or page
             try:
-                post_container.wait_for_selector(
-                    ".se-main-container, .se-component-content, .ContentRenderer, .article_viewer, [class*='ArticleViewer']",
-                    timeout=3500
-                )
+                target_container.wait_for_selector("a[href*='/articles/'], a.article", timeout=6000)
             except Exception:
-                pass
+                time.sleep(1.5)
+                target_container = page.frame(name="cafe_main") or page
 
-            if author == "익명":
-                nick_loc = post_container.locator(".nickname, [class*='WriterInfo'] a, [class*='nickname']")
-                if nick_loc.count() > 0:
-                    author = nick_loc.first.inner_text().strip() or "익명"
+            links = target_container.locator("a[href*='/articles/'], a.article").all()
 
-            content = ""
-            selectors = [
-                ".se-main-container",
-                ".se-component-content",
-                ".ContentRenderer",
-                ".article_viewer",
-                "[class*='ArticleViewer']",
-                "[class*='ArticleContent']"
+            targets = []
+            temp_seen = set()
+            current_board_ids = set()
+
+            for link in links:
+                href = link.get_attribute("href")
+                if not href:
+                    continue
+
+                m = re.search(r"/articles/(\d+)", href) or re.search(r"articleid=(\d+)", href)
+                if not m:
+                    continue
+                article_id = m.group(1)
+                current_board_ids.add(article_id)
+
+                parent_tr = link.locator("xpath=ancestor::tr[1]")
+                author = "익명"
+                comment_cnt = 0
+                view_cnt = 0
+
+                if parent_tr.count() > 0:
+                    tr_class = parent_tr.get_attribute("class") or ""
+                    if "notice" in tr_class.lower():
+                        continue
+                    first_td = parent_tr.locator("td").first
+                    if first_td.count() > 0 and any(k in first_td.inner_text() for k in ("공지", "필독")):
+                        continue
+
+                    author_loc = parent_tr.locator(".td_name a, [class*='nickname'], [class*='writer'], td:nth-child(3)")
+                    if author_loc.count() > 0:
+                        raw_author = re.sub(r"\s+", " ", author_loc.first.inner_text()).strip()
+                        if raw_author and not raw_author.isdigit():
+                            author = raw_author
+
+                    cmt_loc = parent_tr.locator("a.cmt, [class*='comment'], [class*='cmt']")
+                    if cmt_loc.count() > 0:
+                        cmt_match = re.search(r"\d+", cmt_loc.first.inner_text())
+                        if cmt_match:
+                            comment_cnt = int(cmt_match.group())
+
+                    view_loc = parent_tr.locator(".td_view, [class*='view'], td:nth-child(5)")
+                    if view_loc.count() > 0:
+                        view_txt = view_loc.first.inner_text().replace(",", "").strip()
+                        if view_txt.isdigit():
+                            view_cnt = int(view_txt)
+
+                title = re.sub(r"\s+", " ", link.inner_text()).strip()
+                if len(title) < 2 or title.isdigit() or article_id in temp_seen:
+                    continue
+                if any(nk in title for nk in NOTICE_KEYWORDS):
+                    continue
+
+                temp_seen.add(article_id)
+                bonus_score = calc_hot_bonus(comment_cnt, view_cnt)
+
+                if article_id not in seen_map:
+                    clean_url = f"https://cafe.naver.com/f-e/cafes/11262350/articles/{article_id}"
+                    targets.append((article_id, title, author, bonus_score, clean_url))
+                elif bonus_score > 0:
+                    supabase.table("cafe_posts").update({"bonus_score": bonus_score}).eq("article_id", article_id).execute()
+
+                if len(targets) >= 15:
+                    break
+
+            total_new = len(targets)
+            print(f"3. 수집 대상 새 글: {total_new}개")
+            update_status("running", f"3/4. 새 글 {total_new}개 수집 중...", 55)
+
+            for idx, (article_id, title, author, bonus_score, full_url) in enumerate(reversed(targets), 1):
+                is_deleted = False
+                def handle_dialog(dialog):
+                    nonlocal is_deleted
+                    if "삭제" in dialog.message or "존재하지" in dialog.message:
+                        is_deleted = True
+                    dialog.dismiss()
+
+                page.on("dialog", handle_dialog)
+                try:
+                    time.sleep(0.25)
+                    page.goto(full_url, wait_until="domcontentloaded", timeout=12000)
+                except Exception as e:
+                    print(f"   [건너뜀] 게시글 이동 실패 ({article_id}): {e}")
+                    page.remove_listener("dialog", handle_dialog)
+                    continue
+
+                if is_deleted:
+                    page.remove_listener("dialog", handle_dialog)
+                    penalize_deleted_author(author)
+                    continue
+
+                post_container = page.frame(name="cafe_main") or page
+                try:
+                    post_container.wait_for_selector(
+                        ".se-main-container, .se-component-content, .ContentRenderer, .article_viewer, [class*='ArticleViewer'], [class*='ArticleContent']",
+                        timeout=3000
+                    )
+                except Exception:
+                    pass
+                finally:
+                    page.remove_listener("dialog", handle_dialog)
+
+                if author == "익명":
+                    nick_loc = post_container.locator(".nickname, [class*='WriterInfo'] a, [class*='nickname']")
+                    if nick_loc.count() > 0:
+                        author = nick_loc.first.inner_text().strip() or "익명"
+
+                content = ""
+                selectors = [
+                    ".se-main-container",
+                    ".se-component-content",
+                    ".ContentRenderer",
+                    ".article_viewer",
+                    "[class*='ArticleViewer']",
+                    "[class*='ArticleContent']"
+                ]
+                for sel in selectors:
+                    loc = post_container.locator(sel)
+                    if loc.count() > 0:
+                        texts = [t.strip() for t in loc.all_inner_texts() if t.strip()]
+                        joined = " ".join(texts)
+                        if len(joined) > 2:
+                            content = joined
+                            break
+
+                clean_preview = re.sub(r"\s+", " ", content).strip()
+                if clean_preview == title.strip():
+                    clean_preview = ""
+                elif len(clean_preview) > 180:
+                    clean_preview = clean_preview[:180] + "..."
+
+                keywords = extract_keywords(title, clean_preview, author)
+
+                supabase.table("cafe_posts").upsert({
+                    "article_id": article_id,
+                    "title": title,
+                    "author": author,
+                    "preview": clean_preview,
+                    "url": full_url,
+                    "keywords": keywords,
+                    "bonus_score": bonus_score
+                }).execute()
+                print(f"   [DB 저장 완료] [{author}] (화제+{bonus_score}) {title}")
+
+                # 진행률 55% -> 88%까지 실시간 반영
+                if total_new > 0:
+                    pct = 55 + int((idx / total_new) * 33)
+                    update_status("running", f"3/4. 새 글 수집 중 ({idx}/{total_new})...", pct)
+
+            # 글삭튀 샘플 감시 (속도 최적화를 위해 최근 미열람 1건만 가볍게 확인)
+            update_status("running", "4/4. 기존 글 상태 정리 중...", 92)
+            recent_unread = [
+                (aid, info["author"]) for aid, info in list(seen_map.items())[:10]
+                if not info.get("is_read") and aid not in current_board_ids and info.get("author") != "익명"
             ]
-            for sel in selectors:
-                loc = post_container.locator(sel)
-                if loc.count() > 0:
-                    texts = [t.strip() for t in loc.all_inner_texts() if t.strip()]
-                    joined = " ".join(texts)
-                    if len(joined) > 2:
-                        content = joined
-                        break
-            
-            clean_preview = re.sub(r"\s+", " ", content).strip()
-            if clean_preview == title.strip():
-                clean_preview = ""
-            elif len(clean_preview) > 180:
-                clean_preview = clean_preview[:180] + "..."
+            for aid, old_author in recent_unread[:1]:
+                deleted_flag = False
+                def on_del_dialog(dialog):
+                    nonlocal deleted_flag
+                    if "삭제" in dialog.message or "존재하지" in dialog.message:
+                        deleted_flag = True
+                    dialog.dismiss()
 
-            keywords = extract_keywords(title, clean_preview, author)
-            
-            supabase.table("cafe_posts").upsert({
-                "article_id": article_id,
-                "title": title,
-                "author": author,
-                "preview": clean_preview,
-                "url": full_url,
-                "keywords": keywords,
-                "bonus_score": bonus_score
-            }).execute()
-            print(f"   [DB 저장 완료] [{author}] (화제+{bonus_score}) {title}")
+                page.on("dialog", on_del_dialog)
+                body_txt = ""
+                try:
+                    time.sleep(0.4)
+                    page.goto(f"https://cafe.naver.com/f-e/cafes/11262350/articles/{aid}", wait_until="domcontentloaded", timeout=10000)
+                    time.sleep(0.7)
+                    body_txt = page.locator("body").inner_text()
+                except Exception as e:
+                    print(f"[건너뜀] 삭제 체크 중 접속 중단 ({aid}): {e}")
+                finally:
+                    page.remove_listener("dialog", on_del_dialog)
 
-        # 글삭튀 샘플 감시
-        recent_unread = [
-            (aid, info["author"]) for aid, info in list(seen_map.items())[:10]
-            if not info.get("is_read") and aid not in current_board_ids and info.get("author") != "익명"
-        ]
-        for aid, old_author in recent_unread[:3]:
-            deleted_flag = False
-            def on_del_dialog(dialog):
-                nonlocal deleted_flag
-                if "삭제" in dialog.message or "존재하지" in dialog.message:
-                    deleted_flag = True
-                dialog.dismiss()
-            page.on("dialog", on_del_dialog)
-            body_txt = ""
-        try:
-            time.sleep(0.8)
-            page.goto(f"https://cafe.naver.com/f-e/cafes/11262350/articles/{aid}", wait_until="domcontentloaded", timeout=30000)
-            time.sleep(1.5)
-            body_txt = page.locator("body").inner_text()
-        except Exception as e:
-            print(f"[건너뜀] 삭제 체크 중 접속 중단 ({aid}): {e}")
-        finally:
-            page.remove_listener("dialog", on_del_dialog)
+                if deleted_flag or "삭제되었거나 없는 게시글" in body_txt:
+                    penalize_deleted_author(old_author)
+                    supabase.table("cafe_posts").update({"is_read": True}).eq("article_id", aid).execute()
 
-        if deleted_flag or "삭제되었거나 없는 게시글" in body_txt:
-            penalize_deleted_author(old_author)
-            supabase.table("cafe_posts").update({"is_read": True}).eq("article_id", aid).execute()
+            cutoff = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
+            supabase.table("cafe_posts").update({"is_read": True}).lt("created_at", cutoff).eq("is_read", False).execute()
 
-
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
-        supabase.table("cafe_posts").update({"is_read": True}).lt("created_at", cutoff).eq("is_read", False).execute()
-
-        browser.close()
-    print("4. 모든 작업 종료!")
+            browser.close()
+        print("4. 모든 작업 종료!")
+    finally:
+        # 중간에 예외가 발생해도 웹페이지 배너가 무한 로딩에 걸리지 않도록 반드시 idle로 복구
+        update_status("idle", "수집 완료", 100)
 
 if __name__ == "__main__":
     run()
