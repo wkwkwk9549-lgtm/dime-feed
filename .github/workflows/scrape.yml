@@ -3,8 +3,12 @@ name: Dime Cafe Scraper
 on:
   schedule:
     # 매시 정각(00분)마다 자동 실행 (하루 24회)
-  - cron: '0 0-15,22-23 * * *'
+    - cron: '0 0-15,22-23 * * *'
   workflow_dispatch: # 웹페이지 새로고침 및 수동 실행 병행
+
+concurrency:
+  group: dime-cafe-scraper-lock
+  cancel-in-progress: false
 
 jobs:
   scrape:
