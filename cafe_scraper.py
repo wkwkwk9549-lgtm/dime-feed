@@ -373,8 +373,7 @@ def run():
             cutoff_read = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
             supabase.table("cafe_posts").update({"is_read": True}).lt("created_at", cutoff_read).eq("is_read", False).execute()
 
-            cutoff_delete = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
-            supabase.table("cafe_posts").delete().lt("created_at", cutoff_delete).execute()
+            supabase.rpc("cleanup_old_cafe_posts").execute()
 
             browser.close()
         print("4. 모든 작업 종료!")
