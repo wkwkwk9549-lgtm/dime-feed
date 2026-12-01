@@ -103,7 +103,7 @@
   </div>
 
   <script>
-    const SUPABASE_URL = "https://kfmqoicilcunpahxgyek.supabase.co";
+ const SUPABASE_URL = "https://kfmqoicilcunpahxgyek.supabase.co";
     const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtmbXFvaWNpbGN1bnBhaHhneWVrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU2ODY0NDcsImV4cCI6MjExMTI2MjQ0N30.s-amBbpBGMSVTMtaiQGVVwVBd8oxXGPGLfLgKwGFhB8";
     const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
@@ -111,15 +111,17 @@
     const GITHUB_REPO = "dime-feed";
     const WORKFLOW_FILE = "scrape.yml";
     let GITHUB_TOKEN = localStorage.getItem("dime_gh_token") || "";
-    let lastTriggerTime = 0;
 
-    // 진행 상태 및 자동 반복 설정
-    const EXPECTED_TOTAL_SEC = 45;
-    const AUTO_REPEAT_GAP_MS = 3000; // 이전 수집 완료 후 25초(25000) 뒤 다음 자동 수집 시작
+    // 진행 상태 및 자동 반복 설정 (localStorage 영구 저장으로 나갔다 들어와도 이어짐)
+    const EXPECTED_TOTAL_SEC = 25; // API 고속 수집 기준 평균 완료 시간(초)
+    const AUTO_REPEAT_GAP_MS = 25000;
     let autoLoopEnabled = localStorage.getItem("dime_auto_loop") !== "false";
-    let lastFinishedTime = 0;
-    let localBootStart = 0;
-    let wasRunning = false;
+
+    // 브라우저를 닫았다 열어도 이전 타이머 상태를 복원
+    let localBootStart = parseInt(localStorage.getItem("dime_boot_start") || "0", 10);
+    let lastFinishedTime = parseInt(localStorage.getItem("dime_last_finished") || "0", 10);
+    let lastTriggerTime = localBootStart;
+    let wasRunning = localBootStart > 0 && (Date.now() - localBootStart < (EXPECTED_TOTAL_SEC + 25) * 1000);
     let pollCounter = 0;
     let latestStatus = { status: "idle", step_message: "", progress: 0 };
 
@@ -129,8 +131,25 @@
     let unreadOnly = false;
     let votedMap = JSON.parse(localStorage.getItem("dime_voted_map") || "{}");
 
+    function setBootStart(ts) {
+      localBootStart = ts;
+      if (ts > 0) {
+        localStorage.setItem("dime_boot_start", String(ts));
+      } else {
+        localStorage.removeItem("dime_boot_start");
+      }
+    }
+
+    function setLastFinished(ts) {
+      lastFinishedTime = ts;
+      if (ts > 0) {
+        localStorage.setItem("dime_last_finished", String(ts));
+      }
+    }
+
     function updateAutoBtnUI() {
       const btn = document.getElementById("autoLoopBtn");
+      if (!btn) return;
       if (autoLoopEnabled) {
         btn.classList.add("auto-on");
         btn.innerText = "🔄 자동갱신 ON";
@@ -157,6 +176,15 @@
     }
 
     async function triggerScrape(isAuto = false) {
+      const now = Date.now();
+
+      // 이미 진행 중인 작업이 있으면(나갔다 다시 들어온 경우 포함) 새로 호출하지 않고 기존 게이지만 이어서 표시
+      if (localBootStart > 0 && (now - localBootStart < (EXPECTED_TOTAL_SEC + 20) * 1000)) {
+        wasRunning = true;
+        updateProgressUI();
+        return;
+      }
+
       if (!GITHUB_TOKEN) {
         if (isAuto) return;
         const input = prompt("새로고침 시 자동 수집을 위한 GitHub 토큰(github_pat_...)을 입력하세요.\n(최초 1회만 입력하면 기기에 저장됩니다)");
@@ -168,8 +196,7 @@
         }
       }
 
-      const now = Date.now();
-      if (now - lastTriggerTime < 45000) return;
+      if (now - lastTriggerTime < 25000) return;
       if (wasRunning) return;
       lastTriggerTime = now;
 
@@ -177,14 +204,9 @@
       refreshBtn.disabled = true;
       refreshBtn.innerText = "수집 중...";
 
-      localBootStart = now;
+      setBootStart(now);
       wasRunning = true;
-      const banner = document.getElementById("scraperBanner");
-      banner.classList.add("show");
-      document.getElementById("scraperStep").innerText = isAuto
-        ? "자동 갱신: 서버 부팅 중..."
-        : "GitHub 서버 부팅 중...";
-      document.getElementById("scraperFill").style.width = "10%";
+      updateProgressUI(isAuto ? "자동 갱신: 서버 부팅 중..." : "GitHub 서버 부팅 중...");
 
       try {
         const res = await fetch(`https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/actions/workflows/${WORKFLOW_FILE}/dispatches`, {
@@ -197,60 +219,51 @@
           body: JSON.stringify({ ref: "main" })
         });
 
-        if (res.status === 204) {
-          setTimeout(() => {
-            refreshBtn.disabled = false;
-            refreshBtn.innerText = "새로고침";
-          }, 45000);
-        } else {
+        if (res.status !== 204) {
           if (res.status === 401 || res.status === 403) {
             localStorage.removeItem("dime_gh_token");
             GITHUB_TOKEN = "";
           }
-          localBootStart = 0;
+          setBootStart(0);
           wasRunning = false;
-          banner.classList.remove("show");
+          document.getElementById("scraperBanner").classList.remove("show");
           refreshBtn.disabled = false;
           refreshBtn.innerText = "새로고침";
         }
       } catch (e) {
-        localBootStart = 0;
+        setBootStart(0);
         wasRunning = false;
-        banner.classList.remove("show");
+        document.getElementById("scraperBanner").classList.remove("show");
         refreshBtn.disabled = false;
         refreshBtn.innerText = "새로고침";
       }
     }
 
-    // 1초마다 타이머 갱신 + 2초마다 상태 조회 + 화면 활성 시 자동 반복 트리거
-    setInterval(async () => {
-      pollCounter++;
-      if (pollCounter % 2 === 1) {
-        try {
-          const { data } = await db.from("scraper_status").select("*").eq("id", 1).single();
-          if (data) latestStatus = data;
-        } catch (e) {}
-      }
-
+    // UI 게이지 계산 로직 분리 (페이지 복귀 시 즉시 호출 가능)
+    async function updateProgressUI(customBootMsg = "") {
       const now = Date.now();
       const banner = document.getElementById("scraperBanner");
       const stepEl = document.getElementById("scraperStep");
       const timerEl = document.getElementById("scraperTimer");
       const fillEl = document.getElementById("scraperFill");
+      const refreshBtn = document.getElementById("refreshBtn");
 
       const updatedMs = latestStatus.updated_at ? new Date(latestStatus.updated_at).getTime() : 0;
-      const isStale = latestStatus.status === "running" && (now - updatedMs > 300000);
-      const isBooting = localBootStart > 0 && (now - localBootStart < 60000) && latestStatus.status !== "running";
+      const isStale = latestStatus.status === "running" && (now - updatedMs > 180000);
+      const maxBootWindow = (EXPECTED_TOTAL_SEC + 25) * 1000;
+      const isBooting = localBootStart > 0 && (now - localBootStart < maxBootWindow) && latestStatus.status !== "running";
       const isRunning = (!isStale && latestStatus.status === "running") || isBooting;
 
       if (isRunning) {
         wasRunning = true;
         banner.classList.add("show");
+        refreshBtn.disabled = true;
+        refreshBtn.innerText = "수집 중...";
 
         let startMs = localBootStart || now;
         if (latestStatus.status === "running" && latestStatus.started_at) {
           const pyStartMs = new Date(latestStatus.started_at).getTime();
-          startMs = localBootStart > 0 ? Math.min(localBootStart, pyStartMs - 15000) : (pyStartMs - 15000);
+          startMs = localBootStart > 0 ? Math.min(localBootStart, pyStartMs - 10000) : (pyStartMs - 10000);
         }
 
         const elapsed = Math.max(1, Math.floor((now - startMs) / 1000));
@@ -261,11 +274,9 @@
           : timePercent;
 
         if (latestStatus.status === "running") {
-          stepEl.innerText = latestStatus.step_message || "새 글 수집 중...";
+          stepEl.innerText = latestStatus.step_message || "새 글 고속 수집 중...";
         } else {
-          stepEl.innerText = elapsed < 15
-            ? "GitHub 서버 부팅 중..."
-            : "브라우저 준비 및 카페 접속 대기 중...";
+          stepEl.innerText = customBootMsg || (elapsed < 10 ? "GitHub 서버 부팅 중..." : "카페 접속 및 새 글 확인 중...");
         }
 
         fillEl.style.width = `${targetPercent}%`;
@@ -275,13 +286,12 @@
 
       } else if (wasRunning && latestStatus.status === "idle") {
         wasRunning = false;
-        localBootStart = 0;
-        lastFinishedTime = now;
+        setBootStart(0);
+        setLastFinished(now);
         stepEl.innerText = "✅ 새 글 반영 완료!";
         timerEl.innerText = autoLoopEnabled ? "25초 후 다음 갱신" : "업데이트됨";
         fillEl.style.width = "100%";
 
-        const refreshBtn = document.getElementById("refreshBtn");
         refreshBtn.disabled = false;
         refreshBtn.innerText = "새로고침";
 
@@ -290,23 +300,46 @@
           if (!wasRunning) banner.classList.remove("show");
         }, 2500);
 
-      } else if (!isRunning && autoLoopEnabled && document.visibilityState === "visible") {
-        // 웹 화면이 켜져 있는 동안 완료 후 25초가 지나면 자동으로 다음 수집 시작
-        if (lastFinishedTime > 0 && (now - lastFinishedTime >= AUTO_REPEAT_GAP_MS)) {
-          triggerScrape(true);
+      } else if (!isRunning) {
+        if (localBootStart > 0 && now - localBootStart >= maxBootWindow) {
+          setBootStart(0);
+          wasRunning = false;
+          banner.classList.remove("show");
+          refreshBtn.disabled = false;
+          refreshBtn.innerText = "새로고침";
+        }
+        if (autoLoopEnabled && document.visibilityState === "visible") {
+          if (lastFinishedTime > 0 && (now - lastFinishedTime >= AUTO_REPEAT_GAP_MS)) {
+            triggerScrape(true);
+          }
         }
       }
+    }
+
+    // 1초마다 게이지 갱신 + 2초마다 DB 상태 조회
+    setInterval(async () => {
+      pollCounter++;
+      if (pollCounter % 2 === 1) {
+        try {
+          const { data } = await db.from("scraper_status").select("*").eq("id", 1).single();
+          if (data) latestStatus = data;
+        } catch (e) {}
+      }
+      await updateProgressUI();
     }, 1000);
 
-    // 다른 탭에 갔다가 다시 이 화면을 열면 즉시 갱신
-    document.addEventListener("visibilitychange", () => {
+    // 홈 버튼/다른 탭/뒤로가기에서 복귀했을 때 즉시 이어받기
+    function onResumePage() {
       if (document.visibilityState === "visible") {
+        updateProgressUI();
         loadDataOnly();
         if (autoLoopEnabled && !wasRunning && (Date.now() - lastFinishedTime >= AUTO_REPEAT_GAP_MS)) {
           triggerScrape(true);
         }
       }
-    });
+    }
+    document.addEventListener("visibilitychange", onResumePage);
+    window.addEventListener("pageshow", onResumePage);
 
     async function loadDataOnly() {
       try {
@@ -335,6 +368,10 @@
 
     async function init() {
       updateAutoBtnUI();
+      // 진행 중인 수집이 있으면 진입 즉시 기존 게이지부터 복원
+      if (wasRunning) {
+        updateProgressUI();
+      }
       document.getElementById("feed").innerHTML = "로딩 중...";
       await loadDataOnly();
       triggerScrape(false);
