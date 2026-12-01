@@ -30,13 +30,20 @@
     .card.read { opacity: 0.55; }
     .meta { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: #9ca3af; margin-bottom: 6px; gap: 6px; }
     .meta-left { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
-    .meta-right { display: flex; align-items: center; gap: 6px; shrink: 0; }
+    .meta-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
     .score { font-weight: 700; color: #34d399; }
     .score.neg { color: #f87171; }
     .btn-block-user { background: #3f1d24; border: 1px solid #7f1d1d; color: #fca5a5; padding: 2px 6px; border-radius: 5px; font-size: 10px; font-weight: 600; }
     .btn-block-user:hover { background: #7f1d1d; color: #fff; }
     .title { font-size: 15px; font-weight: 600; color: #fff; text-decoration: none; display: block; margin-bottom: 8px; line-height: 1.4; }
-    .preview { font-size: 13px; color: #d1d5db; line-height: 1.45; margin-bottom: 10px; word-break: break-all; }
+
+    /* 한 줄 요약 및 본문 펼쳐보기 */
+    .summary-box { background: #111827; border-left: 3px solid #3b82f6; padding: 7px 10px; border-radius: 0 8px 8px 0; font-size: 12.5px; color: #e5e7eb; line-height: 1.45; margin-bottom: 8px; word-break: break-all; }
+    .summary-badge { color: #60a5fa; font-weight: 700; margin-right: 4px; }
+    .full-body { display: none; background: #111827; padding: 10px; border-radius: 8px; font-size: 13px; color: #d1d5db; line-height: 1.55; margin-bottom: 8px; white-space: pre-line; word-break: break-all; border: 1px solid #374151; }
+    .full-body.open { display: block; }
+    .btn-expand { background: transparent; border: none; color: #93c5fd; font-size: 11.5px; padding: 2px 0 8px; display: inline-block; font-weight: 600; }
+
     .actions { display: flex; gap: 8px; }
     .actions button { flex: 1; padding: 8px; font-size: 13px; font-weight: 600; }
     .actions button.voted-like { background: #065f46; border-color: #10b981; color: #ecfdf5; }
@@ -68,7 +75,7 @@
       </div>
     </div>
     <div class="controls">
-      <button id="sortScore" class="active" onclick="setSort('score')">추천순</button>
+      <button id="sortScore" onclick="setSort('score')">추천순</button>
       <button id="sortTime" onclick="setSort('time')">최신순</button>
       <button id="toggleUnread" onclick="toggleUnreadOnly()">안읽음만</button>
     </div>
@@ -125,11 +132,20 @@
     let pollCounter = 0;
     let latestStatus = { status: "idle", step_message: "", progress: 0 };
 
+    // 5. 정렬·필터 상태 localStorage 기억
+    let sortMode = localStorage.getItem("dime_sort_mode") || "score";
+    let unreadOnly = localStorage.getItem("dime_unread_only") === "true";
+
     let posts = [];
     let weights = {};
-    let sortMode = "score";
-    let unreadOnly = false;
+    let expandedIds = new Set();
     let votedMap = JSON.parse(localStorage.getItem("dime_voted_map") || "{}");
+
+    function syncFilterButtonsUI() {
+      document.getElementById("sortScore").classList.toggle("active", sortMode === "score");
+      document.getElementById("sortTime").classList.toggle("active", sortMode === "time");
+      document.getElementById("toggleUnread").classList.toggle("active", unreadOnly);
+    }
 
     function setBootStart(ts) {
       localBootStart = ts;
@@ -284,7 +300,6 @@
         refreshBtn.disabled = false;
         refreshBtn.innerText = "새로고침";
 
-        // 자동 갱신 시 현재 읽던 스크롤 위치 유지하며 반영
         await loadDataOnly(true);
         setTimeout(() => {
           if (!wasRunning) banner.classList.remove("show");
@@ -356,43 +371,72 @@
 
     async function init() {
       updateAutoBtnUI();
+      syncFilterButtonsUI();
       if (wasRunning) updateProgressUI();
       document.getElementById("feed").innerHTML = "로딩 중...";
       await loadDataOnly(false);
       triggerScrape(false);
     }
 
+    // 3. 시간 경과 점수 감쇠(6시간마다 -1점) + 4. memberKey 고유 ID 차단 반영
     function calcScore(post) {
-      // 작성자 차단(-100 이하)이 걸린 경우 무조건 숨김 처리되도록 즉시 반환
+      const mKey = post.member_key ? `키:${post.member_key}` : "";
+      if (mKey && (weights[mKey] || 0) <= -10) return weights[mKey];
+
       const authorKey = post.author ? `작성자:${post.author}` : "";
-      if (authorKey && (weights[authorKey] || 0) <= -10) {
-        return weights[authorKey];
-      }
-      const kwScore = (post.keywords || []).reduce((sum, kw) => sum + (weights[kw] || 0), 0);
-      return kwScore + (post.bonus_score || 0);
+      if (authorKey && (weights[authorKey] || 0) <= -10) return weights[authorKey];
+
+      const kwScore = (post.keywords || []).reduce((sum, kw) => {
+        if (kw.startsWith("키:") || kw.startsWith("작성자:")) return sum;
+        return sum + (weights[kw] || 0);
+      }, 0);
+
+      const authorBonus = (mKey ? (weights[mKey] || 0) : 0) + (authorKey ? (weights[authorKey] || 0) : 0);
+      const ageHours = Math.max(0, (Date.now() - new Date(post.created_at).getTime()) / 3600000);
+      const timeDecay = Math.floor(ageHours / 6); // 6시간마다 1점씩 자연 감쇠
+
+      return kwScore + authorBonus + (post.bonus_score || 0) - timeDecay;
     }
 
     function setSort(mode) {
       sortMode = mode;
-      document.getElementById("sortScore").classList.toggle("active", mode === "score");
-      document.getElementById("sortTime").classList.toggle("active", mode === "time");
+      localStorage.setItem("dime_sort_mode", sortMode);
+      syncFilterButtonsUI();
       render(false);
     }
 
     function toggleUnreadOnly() {
       unreadOnly = !unreadOnly;
-      document.getElementById("toggleUnread").classList.toggle("active", unreadOnly);
+      localStorage.setItem("dime_unread_only", String(unreadOnly));
+      syncFilterButtonsUI();
       render(false);
     }
 
-    // 글 클릭 시 전체 재렌더링하지 않아 화면 위치가 전혀 밀리지 않음
+    // 1. 본문 전체 펼쳐보기 토글 (펼칠 때 자동 읽음 처리 포함)
+    async function toggleExpandBody(articleId) {
+      const bodyEl = document.getElementById(`body-${articleId}`);
+      const btnEl = document.getElementById(`expand-btn-${articleId}`);
+      if (!bodyEl || !btnEl) return;
+
+      if (expandedIds.has(articleId)) {
+        expandedIds.delete(articleId);
+        bodyEl.classList.remove("open");
+        btnEl.innerText = "▼ 본문 전체 펼치기";
+      } else {
+        expandedIds.add(articleId);
+        bodyEl.classList.add("open");
+        btnEl.innerText = "▲ 본문 접기";
+        await markRead(articleId);
+      }
+    }
+
     async function markRead(articleId) {
       const target = posts.find(p => p.article_id === articleId);
       if (target && !target.is_read) {
         target.is_read = true;
         const cardEl = document.querySelector(`.card[data-id="${articleId}"]`);
         if (cardEl) {
-          if (unreadOnly) cardEl.remove();
+          if (unreadOnly && !expandedIds.has(articleId)) cardEl.remove();
           else cardEl.classList.add("read");
         }
         await db.from("cafe_posts").update({ is_read: true }).eq("article_id", articleId);
@@ -407,15 +451,24 @@
       await db.from("cafe_posts").update({ is_read: true }).in("article_id", unreadIds);
     }
 
-    // 이용자 원클릭 즉시 차단
-    async function blockAuthor(author) {
+    // 4. 이용자 닉네임 + 고유 memberKey 동시 영구 차단
+    async function blockAuthor(author, memberKey = "") {
       if (!author || author === "익명") return;
-      if (!confirm(`'${author}' 님의 글을 피드에서 앞으로 모두 숨길까요?`)) return;
+      if (!confirm(`'${author}' 님을 영구 차단할까요?\n(닉네임을 변경해도 계속 차단됩니다)`)) return;
 
-      const kw = `작성자:${author}`;
-      weights[kw] = -100;
+      const upsertRows = [];
+      const kwNick = `작성자:${author}`;
+      weights[kwNick] = -100;
+      upsertRows.push({ keyword: kwNick, weight: -100 });
+
+      if (memberKey) {
+        const kwKey = `키:${memberKey}`;
+        weights[kwKey] = -100;
+        upsertRows.push({ keyword: kwKey, weight: -100 });
+      }
+
       render(true);
-      await db.from("cafe_weights").upsert({ keyword: kw, weight: -100 });
+      await db.from("cafe_weights").upsert(upsertRows);
     }
 
     async function vote(articleId, delta) {
@@ -438,14 +491,15 @@
 
       localStorage.setItem("dime_voted_map", JSON.stringify(votedMap));
 
-      const updates = (target.keywords || []).map(kw => {
-        const nextW = (weights[kw] || 0) + effectiveDelta;
-        weights[kw] = nextW;
-        return { keyword: kw, weight: nextW };
-      });
+      const updates = (target.keywords || [])
+        .filter(kw => !kw.startsWith("키:"))
+        .map(kw => {
+          const nextW = (weights[kw] || 0) + effectiveDelta;
+          weights[kw] = nextW;
+          return { keyword: kw, weight: nextW };
+        });
 
       target.is_read = true;
-      // 추천/비추천 시에도 현재 보던 스크롤 위치 유지
       render(true);
 
       if (updates.length > 0) {
@@ -476,7 +530,9 @@
     }
 
     function renderKwList() {
-      const entries = Object.entries(weights).filter(([_, w]) => w !== 0).sort((a, b) => b[1] - a[1]);
+      const entries = Object.entries(weights)
+        .filter(([k, w]) => w !== 0 && !k.startsWith("키:"))
+        .sort((a, b) => b[1] - a[1]);
       const listEl = document.getElementById("kwList");
       if (entries.length === 0) {
         listEl.innerHTML = "<p style='color:#9ca3af; font-size:12px; text-align:center; padding:20px;'>등록된 가중치·차단 목록이 없습니다.</p>";
@@ -494,7 +550,6 @@
       `).join('');
     }
 
-    // 현재 화면 상단에 보이는 기준 카드 위치를 기억해 재렌더링 후에도 그대로 고정
     function captureScrollAnchor() {
       if (window.scrollY < 40) return null;
       const headerHeight = document.getElementById("mainHeader")?.offsetHeight || 90;
@@ -514,9 +569,7 @@
       if (targetCard) {
         const newTop = targetCard.getBoundingClientRect().top;
         const diff = newTop - anchor.top;
-        if (Math.abs(diff) > 1) {
-          window.scrollBy(0, diff);
-        }
+        if (Math.abs(diff) > 1) window.scrollBy(0, diff);
       }
     }
 
@@ -525,7 +578,7 @@
 
       let list = posts.map(p => ({ ...p, score: calcScore(p) }));
       list = list.filter(p => p.score > -10);
-      if (unreadOnly) list = list.filter(p => !p.is_read);
+      if (unreadOnly) list = list.filter(p => !p.is_read || expandedIds.has(p.article_id));
 
       if (sortMode === "score") {
         list.sort((a, b) => b.score - a.score || new Date(b.created_at) - new Date(a.created_at));
@@ -542,7 +595,12 @@
       feedEl.innerHTML = list.map(p => {
         const myVote = votedMap[p.article_id];
         const safeAuthor = (p.author || "익명").replace(/'/g, "\\'");
+        const safeMkey = (p.member_key || "").replace(/'/g, "\\'");
         const canBlock = p.author && p.author !== "익명";
+        const isExpanded = expandedIds.has(p.article_id);
+        const hasSummary = p.preview && p.preview.trim() !== p.title.trim();
+        const hasFullBody = p.full_content && p.full_content.trim().length > (p.preview || "").length + 10;
+
         return `
         <div class="card ${p.is_read ? 'read' : ''}" data-id="${p.article_id}">
           <div class="meta">
@@ -553,12 +611,18 @@
               </span>
             </div>
             <div class="meta-right">
-              ${canBlock ? `<button class="btn-block-user" onclick="blockAuthor('${safeAuthor}')">🚫 차단</button>` : ''}
+              ${canBlock ? `<button class="btn-block-user" onclick="blockAuthor('${safeAuthor}', '${safeMkey}')">🚫 차단</button>` : ''}
               <span>${new Date(p.created_at).toLocaleTimeString('ko-KR', {hour: '2-digit', minute:'2-digit'})}</span>
             </div>
           </div>
           <a class="title" href="${p.url}" target="_blank" onclick="markRead('${p.article_id}')">${p.title}</a>
-          ${p.preview && p.preview.trim() !== p.title.trim() ? `<div class="preview">${p.preview}</div>` : ''}
+          ${hasSummary ? `<div class="summary-box"><span class="summary-badge">💡 요약</span>${p.preview}</div>` : ''}
+          ${hasFullBody ? `
+            <div id="body-${p.article_id}" class="full-body ${isExpanded ? 'open' : ''}">${p.full_content}</div>
+            <button id="expand-btn-${p.article_id}" class="btn-expand" onclick="toggleExpandBody('${p.article_id}')">
+              ${isExpanded ? '▲ 본문 접기' : '▼ 본문 전체 펼치기'}
+            </button>
+          ` : ''}
           <div class="actions">
             <button class="btn-like ${myVote === 'like' ? 'voted-like' : ''}" onclick="vote('${p.article_id}', 1)">
               ${myVote === 'like' ? '👍 좋아요 (취소)' : '👍 좋아요 (+1)'}
@@ -570,9 +634,7 @@
         </div>
       `}).join('');
 
-      if (anchor) {
-        restoreScrollAnchor(anchor);
-      }
+      if (anchor) restoreScrollAnchor(anchor);
     }
 
     init();
