@@ -11,11 +11,19 @@
     header { position: sticky; top: 0; background: #111827; padding: 8px 0 10px; z-index: 10; border-bottom: 1px solid #1f2937; margin-bottom: 14px; }
     .top-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
     h1 { font-size: 16px; font-weight: 700; color: #60a5fa; }
-    .controls { display: flex; gap: 5px; flex-wrap: wrap; }
+    .controls { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
     button { background: #1f2937; color: #e5e7eb; border: 1px solid #374151; padding: 6px 9px; border-radius: 8px; font-size: 12px; cursor: pointer; }
     button:disabled { opacity: 0.45; cursor: not-allowed; }
     button.active { background: #2563eb; border-color: #3b82f6; color: #fff; font-weight: 600; }
     button.auto-on { background: #065f46; border-color: #10b981; color: #ecfdf5; font-weight: 600; }
+
+    /* 실시간 검색 바 */
+    .search-row { display: flex; gap: 6px; margin-top: 8px; }
+    .search-box { position: relative; flex: 1; }
+    .search-box input { width: 100%; background: #1f2937; border: 1px solid #374151; color: #f3f4f6; padding: 7px 28px 7px 10px; border-radius: 8px; font-size: 12.5px; outline: none; }
+    .search-box input:focus { border-color: #3b82f6; }
+    .search-clear { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); background: transparent; border: none; color: #9ca3af; font-size: 13px; padding: 2px 5px; display: none; }
+    .search-clear.show { display: block; }
 
     /* 진행 상태 배너 */
     .scraper-banner { display: none; background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; }
@@ -35,14 +43,16 @@
     .score.neg { color: #f87171; }
     .btn-block-user { background: #3f1d24; border: 1px solid #7f1d1d; color: #fca5a5; padding: 2px 6px; border-radius: 5px; font-size: 10px; font-weight: 600; }
     .btn-block-user:hover { background: #7f1d1d; color: #fff; }
-    .title { font-size: 15px; font-weight: 600; color: #fff; text-decoration: none; display: block; margin-bottom: 8px; line-height: 1.4; }
+    .title { font-size: 15px; font-weight: 600; color: #fff; text-decoration: none; display: block; margin-bottom: 8px; line-height: 1.4; cursor: pointer; }
 
     /* 한 줄 요약 및 본문 펼쳐보기 */
     .summary-box { background: #111827; border-left: 3px solid #3b82f6; padding: 7px 10px; border-radius: 0 8px 8px 0; font-size: 12.5px; color: #e5e7eb; line-height: 1.45; margin-bottom: 8px; word-break: break-all; }
     .summary-badge { color: #60a5fa; font-weight: 700; margin-right: 4px; }
     .full-body { display: none; background: #111827; padding: 10px; border-radius: 8px; font-size: 13px; color: #d1d5db; line-height: 1.55; margin-bottom: 8px; white-space: pre-line; word-break: break-all; border: 1px solid #374151; }
     .full-body.open { display: block; }
-    .btn-expand { background: transparent; border: none; color: #93c5fd; font-size: 11.5px; padding: 2px 0 8px; display: inline-block; font-weight: 600; }
+    .body-toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+    .btn-expand { background: transparent; border: none; color: #93c5fd; font-size: 11.5px; padding: 2px 0; font-weight: 600; }
+    .btn-cafe-app { background: #064e3b; border: 1px solid #059669; color: #6ee7b7; padding: 4px 8px; border-radius: 6px; font-size: 11px; font-weight: 700; }
 
     .actions { display: flex; gap: 8px; }
     .actions button { flex: 1; padding: 8px; font-size: 13px; font-weight: 600; }
@@ -78,6 +88,12 @@
       <button id="sortScore" onclick="setSort('score')">추천순</button>
       <button id="sortTime" onclick="setSort('time')">최신순</button>
       <button id="toggleUnread" onclick="toggleUnreadOnly()">안읽음만</button>
+    </div>
+    <div class="search-row">
+      <div class="search-box">
+        <input type="text" id="searchInput" placeholder="🔍 제목·본문·작성자 실시간 검색..." oninput="onSearchInput()" />
+        <button id="searchClearBtn" class="search-clear" onclick="clearSearch()">✕</button>
+      </div>
     </div>
   </header>
 
@@ -116,6 +132,7 @@
     const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtmbXFvaWNpbGN1bnBhaHhneWVrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU2ODY0NDcsImV4cCI6MjExMTI2MjQ0N30.s-amBbpBGMSVTMtaiQGVVwVBd8oxXGPGLfLgKwGFhB8";
     const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
+    const CAFE_ID = "11262350";
     const GITHUB_OWNER = "wkwkwk9549-lgtm";
     const GITHUB_REPO = "dime-feed";
     const WORKFLOW_FILE = "scrape.yml";
@@ -132,14 +149,53 @@
     let pollCounter = 0;
     let latestStatus = { status: "idle", step_message: "", progress: 0 };
 
-    // 5. 정렬·필터 상태 localStorage 기억
     let sortMode = localStorage.getItem("dime_sort_mode") || "score";
     let unreadOnly = localStorage.getItem("dime_unread_only") === "true";
+    let searchQuery = "";
 
     let posts = [];
     let weights = {};
     let expandedIds = new Set();
     let votedMap = JSON.parse(localStorage.getItem("dime_voted_map") || "{}");
+
+    // 네이버 카페 앱으로 열기 (Android Intent / iOS 딥링크 / PC 웹 자동 분기)
+    function openInCafeApp(articleId, fallbackUrl) {
+      markRead(articleId);
+      const ua = navigator.userAgent || "";
+      const isAndroid = /Android/i.test(ua);
+      const isIOS = /iPhone|iPad|iPod/i.test(ua);
+      const mobileWebUrl = `https://m.cafe.naver.com/ca-fe/web/cafes/${CAFE_ID}/articles/${articleId}`;
+
+      if (isAndroid) {
+        const intentUrl = `intent://cafe.naver.com/ca-fe/web/cafes/${CAFE_ID}/articles/${articleId}#Intent;scheme=https;package=com.nhn.android.navercafe;S.browser_fallback_url=${encodeURIComponent(mobileWebUrl)};end`;
+        window.location.href = intentUrl;
+      } else if (isIOS) {
+        const appScheme = `navercafe://cafe?cafeId=${CAFE_ID}&articleId=${articleId}`;
+        window.location.href = appScheme;
+        setTimeout(() => {
+          if (document.visibilityState === "visible") {
+            window.open(mobileWebUrl, "_blank");
+          }
+        }, 700);
+      } else {
+        window.open(fallbackUrl || mobileWebUrl, "_blank");
+      }
+    }
+
+    function onSearchInput() {
+      const val = document.getElementById("searchInput").value;
+      searchQuery = val.trim().toLowerCase();
+      document.getElementById("searchClearBtn").classList.toggle("show", val.length > 0);
+      render(false);
+    }
+
+    function clearSearch() {
+      const input = document.getElementById("searchInput");
+      input.value = "";
+      searchQuery = "";
+      document.getElementById("searchClearBtn").classList.remove("show");
+      render(false);
+    }
 
     function syncFilterButtonsUI() {
       document.getElementById("sortScore").classList.toggle("active", sortMode === "score");
@@ -378,7 +434,6 @@
       triggerScrape(false);
     }
 
-    // 3. 시간 경과 점수 감쇠(6시간마다 -1점) + 4. memberKey 고유 ID 차단 반영
     function calcScore(post) {
       const mKey = post.member_key ? `키:${post.member_key}` : "";
       if (mKey && (weights[mKey] || 0) <= -10) return weights[mKey];
@@ -393,7 +448,7 @@
 
       const authorBonus = (mKey ? (weights[mKey] || 0) : 0) + (authorKey ? (weights[authorKey] || 0) : 0);
       const ageHours = Math.max(0, (Date.now() - new Date(post.created_at).getTime()) / 3600000);
-      const timeDecay = Math.floor(ageHours / 6); // 6시간마다 1점씩 자연 감쇠
+      const timeDecay = Math.floor(ageHours / 6);
 
       return kwScore + authorBonus + (post.bonus_score || 0) - timeDecay;
     }
@@ -412,7 +467,6 @@
       render(false);
     }
 
-    // 1. 본문 전체 펼쳐보기 토글 (펼칠 때 자동 읽음 처리 포함)
     async function toggleExpandBody(articleId) {
       const bodyEl = document.getElementById(`body-${articleId}`);
       const btnEl = document.getElementById(`expand-btn-${articleId}`);
@@ -451,7 +505,6 @@
       await db.from("cafe_posts").update({ is_read: true }).in("article_id", unreadIds);
     }
 
-    // 4. 이용자 닉네임 + 고유 memberKey 동시 영구 차단
     async function blockAuthor(author, memberKey = "") {
       if (!author || author === "익명") return;
       if (!confirm(`'${author}' 님을 영구 차단할까요?\n(닉네임을 변경해도 계속 차단됩니다)`)) return;
@@ -552,7 +605,7 @@
 
     function captureScrollAnchor() {
       if (window.scrollY < 40) return null;
-      const headerHeight = document.getElementById("mainHeader")?.offsetHeight || 90;
+      const headerHeight = document.getElementById("mainHeader")?.offsetHeight || 110;
       const cards = document.querySelectorAll("#feed .card[data-id]");
       for (const card of cards) {
         const rect = card.getBoundingClientRect();
@@ -580,6 +633,15 @@
       list = list.filter(p => p.score > -10);
       if (unreadOnly) list = list.filter(p => !p.is_read || expandedIds.has(p.article_id));
 
+      if (searchQuery) {
+        list = list.filter(p =>
+          (p.title || "").toLowerCase().includes(searchQuery) ||
+          (p.preview || "").toLowerCase().includes(searchQuery) ||
+          (p.full_content || "").toLowerCase().includes(searchQuery) ||
+          (p.author || "").toLowerCase().includes(searchQuery)
+        );
+      }
+
       if (sortMode === "score") {
         list.sort((a, b) => b.score - a.score || new Date(b.created_at) - new Date(a.created_at));
       }
@@ -596,6 +658,7 @@
         const myVote = votedMap[p.article_id];
         const safeAuthor = (p.author || "익명").replace(/'/g, "\\'");
         const safeMkey = (p.member_key || "").replace(/'/g, "\\'");
+        const safeUrl = (p.url || "").replace(/'/g, "\\'");
         const canBlock = p.author && p.author !== "익명";
         const isExpanded = expandedIds.has(p.article_id);
         const hasSummary = p.preview && p.preview.trim() !== p.title.trim();
@@ -617,12 +680,17 @@
           </div>
           <a class="title" href="${p.url}" target="_blank" onclick="markRead('${p.article_id}')">${p.title}</a>
           ${hasSummary ? `<div class="summary-box"><span class="summary-badge">💡 요약</span>${p.preview}</div>` : ''}
-          ${hasFullBody ? `
-            <div id="body-${p.article_id}" class="full-body ${isExpanded ? 'open' : ''}">${p.full_content}</div>
-            <button id="expand-btn-${p.article_id}" class="btn-expand" onclick="toggleExpandBody('${p.article_id}')">
-              ${isExpanded ? '▲ 본문 접기' : '▼ 본문 전체 펼치기'}
-            </button>
-          ` : ''}
+          ${hasFullBody ? `<div id="body-${p.article_id}" class="full-body ${isExpanded ? 'open' : ''}">${p.full_content}</div>` : ''}
+          <div class="body-toolbar">
+            <div>
+              ${hasFullBody ? `
+                <button id="expand-btn-${p.article_id}" class="btn-expand" onclick="toggleExpandBody('${p.article_id}')">
+                  ${isExpanded ? '▲ 본문 접기' : '▼ 본문 전체 펼치기'}
+                </button>
+              ` : ''}
+            </div>
+            <button class="btn-cafe-app" onclick="openInCafeApp('${p.article_id}', '${safeUrl}')">📱 카페 앱으로 열기</button>
+          </div>
           <div class="actions">
             <button class="btn-like ${myVote === 'like' ? 'voted-like' : ''}" onclick="vote('${p.article_id}', 1)">
               ${myVote === 'like' ? '👍 좋아요 (취소)' : '👍 좋아요 (+1)'}
