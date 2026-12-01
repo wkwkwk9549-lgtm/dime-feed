@@ -47,4 +47,6 @@ jobs:
       - name: Run cafe scraper
         env:
           NAVER_AUTH_JSON: ${{ secrets.NAVER_AUTH_JSON }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python cafe_scraper.py
