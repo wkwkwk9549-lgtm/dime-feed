@@ -2,6 +2,7 @@ import os
 import re
 import json
 import time
+import urllib.request
 from datetime import datetime, timezone, timedelta
 from collections import Counter
 from playwright.sync_api import sync_playwright
@@ -13,10 +14,43 @@ CAFE_BOARD_URL = f"https://cafe.naver.com/f-e/cafes/{CAFE_ID}/menus/0?viewType=L
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "https://kfmqoicilcunpahxgyek.supabase.co")
 SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtmbXFvaWNpbGN1bnBhaHhneWVrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU2ODY0NDcsImV4cCI6MjExMTI2MjQ0N30.s-amBbpBGMSVTMtaiQGVVwVBd8oxXGPGLfLgKwGFhB8")
 AUTH_FILE = "naver_auth.json"
+
+# 텔레그램 즉시 알림 설정 (총점이 이 점수 이상일 때만 알림 발송)
+TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
+TELEGRAM_ALERT_SCORE = 7
 # ======================================================
 
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 status_table_available = True
+
+def send_telegram_alert(title: str, author: str, score: int, summary: str, url: str):
+    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        return
+    lines = [
+        f"🔥 <b>[디메 맞춤 추천 · {score}점]</b>",
+        f"<b>{title}</b>",
+        f"👤 {author}"
+    ]
+    if summary:
+        lines.append(f"💡 {summary}")
+    lines.append(url)
+    text = "\n".join(lines)
+
+    api_url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+    payload = json.dumps({
+        "chat_id": TELEGRAM_CHAT_ID,
+        "text": text,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True
+    }).encode("utf-8")
+
+    try:
+        req = urllib.request.Request(api_url, data=payload, headers={"Content-Type": "application/json"})
+        urllib.request.urlopen(req, timeout=5)
+        print(f"   [텔레그램 알림 발송] ({score}점) {title}")
+    except Exception as e:
+        print(f"   [텔레그램 발송 실패] {e}")
 
 def update_status(status: str, message: str, progress: int, reset_start: bool = False):
     global status_table_available
@@ -70,12 +104,10 @@ def extract_keywords(title, content, author="", member_key="", top_n=8):
     return tags + top_words
 
 def make_smart_summary(title: str, full_text: str) -> str:
-    """본문에서 인사말·중복 제목을 걷어내고 가장 핵심적인 1~2문장 요약 생성"""
     clean = re.sub(r"\s+", " ", full_text).strip()
     if not clean or clean == title.strip():
         return ""
 
-    # 문장 단위로 분리 후 정보 밀도(단어 다양성·숫자·구체성)가 높은 핵심 문장 선택
     sentences = [s.strip() for s in re.split(r"(?<=[.?!다요죠])\s+", clean) if len(s.strip()) >= 8]
     if not sentences:
         return clean[:120] + ("..." if len(clean) > 120 else "")
@@ -140,7 +172,6 @@ def block_heavy_resources(route):
         route.continue_()
 
 def fetch_article_via_api(page, article_id):
-    """브라우저 쿠키를 사용해 네이버 카페 API로 본문·작성자·고유 memberKey를 0.2초 만에 조회"""
     api_url = f"https://apis.naver.com/cafe-web/cafe-articleapi/v2.1/cafes/{CAFE_ID}/articles/{article_id}?useCafeId=true"
     try:
         res = page.evaluate("""async (url) => {
@@ -167,7 +198,6 @@ def fetch_article_via_api(page, article_id):
         member_key = (writer.get("memberKey") or writer.get("id") or "").strip()
 
         html_content = article.get("contentHtml", "") or ""
-        # 줄바꿈 태그를 개행으로 살린 뒤 HTML 태그 제거
         text_content = re.sub(r"<(br|p|div|/p|/div)[^>]*>", "\n", html_content, flags=re.I)
         text_content = re.sub(r"<[^>]+>", " ", text_content)
         text_content = re.sub(r"&nbsp;|&amp;|&lt;|&gt;|&quot;|&#39;", " ", text_content)
@@ -184,10 +214,13 @@ def run():
         print(f"[오류] {AUTH_FILE} 또는 NAVER_AUTH_JSON 설정이 없습니다.")
         return
 
-    update_status("running", "1/4. 기존 글 목록 조회 중...", 25, reset_start=True)
-    print("1. Supabase 기존 글 목록 조회 중...")
+    update_status("running", "1/4. 기존 글 및 가중치 조회 중...", 25, reset_start=True)
+    print("1. Supabase 기존 글 및 가중치 조회 중...")
     res = supabase.table("cafe_posts").select("article_id, author, member_key, is_read").order("created_at", desc=True).limit(300).execute()
     seen_map = {row["article_id"]: row for row in res.data}
+
+    w_res = supabase.table("cafe_weights").select("keyword, weight").execute()
+    weight_map = {row["keyword"]: row["weight"] for row in (w_res.data or [])}
 
     try:
         with sync_playwright() as p:
@@ -303,6 +336,11 @@ def run():
                 one_line_summary = make_smart_summary(title, full_content)
                 keywords = extract_keywords(title, full_content, author, member_key)
 
+                # 총점 계산 후 기준 점수 이상이면 텔레그램 즉시 알림 발송
+                total_score = sum(weight_map.get(k, 0) for k in keywords) + bonus_score
+                if total_score >= TELEGRAM_ALERT_SCORE:
+                    send_telegram_alert(title, author, total_score, one_line_summary, full_url)
+
                 rows_to_upsert.append({
                     "article_id": article_id,
                     "title": title,
@@ -314,13 +352,13 @@ def run():
                     "keywords": keywords,
                     "bonus_score": bonus_score
                 })
-                print(f"   [수집 완료 {idx}/{total_new}] [{author}] (화제+{bonus_score}) {title}")
+                print(f"   [수집 완료 {idx}/{total_new}] [{author}] (총점:{total_score}) {title}")
 
             if rows_to_upsert:
                 supabase.table("cafe_posts").upsert(rows_to_upsert).execute()
                 print(f"   -> 총 {len(rows_to_upsert)}개 DB 일괄 저장 완료!")
 
-            update_status("running", "4/4. 기존 글 상태 정리 중...", 92)
+            update_status("running", "4/4. 기존 글 및 오래된 데이터 정리 중...", 92)
             recent_unread = [
                 (aid, info["author"], info.get("member_key", "")) for aid, info in list(seen_map.items())[:10]
                 if not info.get("is_read") and aid not in current_board_ids and info.get("author") != "익명"
@@ -331,8 +369,12 @@ def run():
                     penalize_deleted_author(old_author, old_mkey)
                     supabase.table("cafe_posts").update({"is_read": True}).eq("article_id", aid).execute()
 
-            cutoff = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
-            supabase.table("cafe_posts").update({"is_read": True}).lt("created_at", cutoff).eq("is_read", False).execute()
+            # 3일 지난 글 읽음 처리 + # 1일(24시간) 지난 글 DB 영구 삭제
+            cutoff_read = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
+            supabase.table("cafe_posts").update({"is_read": True}).lt("created_at", cutoff_read).eq("is_read", False).execute()
+
+            cutoff_delete = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+            supabase.table("cafe_posts").delete().lt("created_at", cutoff_delete).execute()
 
             browser.close()
         print("4. 모든 작업 종료!")
