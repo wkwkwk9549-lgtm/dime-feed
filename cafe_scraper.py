@@ -35,7 +35,6 @@ def update_status(status: str, message: str, progress: int, reset_start: bool = 
     except Exception as e:
         if "PGRST205" in str(e) or "scraper_status" in str(e):
             status_table_available = False
-            print("[안내] scraper_status 테이블이 없어 상태 업데이트를 생략합니다.")
         else:
             print(f"[상태 업데이트 실패] {e}")
 
@@ -54,7 +53,7 @@ def clean_token(word):
         word = JOSA_PATTERN.sub("", word)
     return word
 
-def extract_keywords(title, content, author="", top_n=8):
+def extract_keywords(title, content, author="", member_key="", top_n=8):
     combined = f"{title} {title} {content[:1000]}"
     raw_words = re.findall(r"[가-힣a-zA-Z0-9]{2,}", combined.lower())
     cleaned = []
@@ -63,9 +62,43 @@ def extract_keywords(title, content, author="", top_n=8):
         if len(cw) >= 2 and cw not in STOPWORDS and not cw.isdigit():
             cleaned.append(cw)
     top_words = [word for word, _ in Counter(cleaned).most_common(top_n)]
+    tags = []
+    if member_key:
+        tags.append(f"키:{member_key}")
     if author and author != "익명":
-        return [f"작성자:{author}"] + top_words
-    return top_words
+        tags.append(f"작성자:{author}")
+    return tags + top_words
+
+def make_smart_summary(title: str, full_text: str) -> str:
+    """본문에서 인사말·중복 제목을 걷어내고 가장 핵심적인 1~2문장 요약 생성"""
+    clean = re.sub(r"\s+", " ", full_text).strip()
+    if not clean or clean == title.strip():
+        return ""
+
+    # 문장 단위로 분리 후 정보 밀도(단어 다양성·숫자·구체성)가 높은 핵심 문장 선택
+    sentences = [s.strip() for s in re.split(r"(?<=[.?!다요죠])\s+", clean) if len(s.strip()) >= 8]
+    if not sentences:
+        return clean[:120] + ("..." if len(clean) > 120 else "")
+
+    title_words = set(re.findall(r"[가-힣a-zA-Z0-9]{2,}", title.lower()))
+    best_sent = sentences[0]
+    best_score = -1
+
+    for idx, sent in enumerate(sentences[:8]):
+        if any(greet in sent for greet in ("안녕하세요", "반갑습니다", "질문드립니다", "여쭤봅니다")):
+            continue
+        words = set(re.findall(r"[가-힣a-zA-Z0-9]{2,}", sent.lower()))
+        novel_words = words - title_words
+        has_number = 2 if re.search(r"\d+", sent) else 0
+        pos_bonus = 2 if idx < 3 else 0
+        score = len(novel_words) + has_number + pos_bonus
+        if score > best_score:
+            best_score = score
+            best_sent = sent
+
+    if len(best_sent) > 130:
+        best_sent = best_sent[:130] + "..."
+    return best_sent
 
 def calc_hot_bonus(comment_cnt, view_cnt):
     bonus = 0
@@ -79,10 +112,13 @@ def calc_hot_bonus(comment_cnt, view_cnt):
         bonus += 1
     return bonus
 
-def penalize_deleted_author(author):
-    if not author or author == "익명":
+def penalize_deleted_author(author, member_key=""):
+    if member_key:
+        kw = f"키:{member_key}"
+    elif author and author != "익명":
+        kw = f"작성자:{author}"
+    else:
         return
-    kw = f"작성자:{author}"
     res = supabase.table("cafe_weights").select("weight").eq("keyword", kw).execute()
     curr_w = res.data[0]["weight"] if res.data else 0
     new_w = curr_w - 5
@@ -104,7 +140,7 @@ def block_heavy_resources(route):
         route.continue_()
 
 def fetch_article_via_api(page, article_id):
-    """브라우저 쿠키를 사용해 네이버 카페 API로 본문·작성자를 0.2초 만에 직접 조회"""
+    """브라우저 쿠키를 사용해 네이버 카페 API로 본문·작성자·고유 memberKey를 0.2초 만에 조회"""
     api_url = f"https://apis.naver.com/cafe-web/cafe-articleapi/v2.1/cafes/{CAFE_ID}/articles/{article_id}?useCafeId=true"
     try:
         res = page.evaluate("""async (url) => {
@@ -119,7 +155,7 @@ def fetch_article_via_api(page, article_id):
         status = res.get("status", 0)
         raw = res.get("text", "")
         if status == 404 or "삭제되었거나" in raw or "존재하지 않는" in raw:
-            return {"deleted": True, "content": "", "author": ""}
+            return {"deleted": True, "content": "", "author": "", "member_key": ""}
         if status != 200 or not raw:
             return None
 
@@ -128,10 +164,17 @@ def fetch_article_via_api(page, article_id):
         article = result.get("article", {})
         writer = article.get("writer", {})
         nick = writer.get("nick", "").strip()
+        member_key = (writer.get("memberKey") or writer.get("id") or "").strip()
+
         html_content = article.get("contentHtml", "") or ""
-        text_content = re.sub(r"<[^>]+>", " ", html_content)
+        # 줄바꿈 태그를 개행으로 살린 뒤 HTML 태그 제거
+        text_content = re.sub(r"<(br|p|div|/p|/div)[^>]*>", "\n", html_content, flags=re.I)
+        text_content = re.sub(r"<[^>]+>", " ", text_content)
         text_content = re.sub(r"&nbsp;|&amp;|&lt;|&gt;|&quot;|&#39;", " ", text_content)
-        return {"deleted": False, "content": text_content, "author": nick}
+        lines = [re.sub(r"[ \t]+", " ", line).strip() for line in text_content.splitlines()]
+        clean_full = "\n".join([l for l in lines if l])
+
+        return {"deleted": False, "content": clean_full, "author": nick, "member_key": member_key}
     except Exception:
         return None
 
@@ -143,7 +186,7 @@ def run():
 
     update_status("running", "1/4. 기존 글 목록 조회 중...", 25, reset_start=True)
     print("1. Supabase 기존 글 목록 조회 중...")
-    res = supabase.table("cafe_posts").select("article_id, author, is_read").order("created_at", desc=True).limit(300).execute()
+    res = supabase.table("cafe_posts").select("article_id, author, member_key, is_read").order("created_at", desc=True).limit(300).execute()
     seen_map = {row["article_id"]: row for row in res.data}
 
     try:
@@ -244,80 +287,48 @@ def run():
 
             for idx, (article_id, title, author, bonus_score, full_url) in enumerate(reversed(targets), 1):
                 api_res = fetch_article_via_api(page, article_id)
+                member_key = ""
 
                 if api_res is not None:
                     if api_res["deleted"]:
                         penalize_deleted_author(author)
                         continue
-                    content = api_res["content"]
-                    if author == "익명" and api_res["author"]:
+                    full_content = api_res["content"]
+                    member_key = api_res["member_key"]
+                    if api_res["author"]:
                         author = api_res["author"]
                 else:
-                    # API 차단/실패 시에만 짧은 타임아웃(5초)으로 페이지 직접 이동
-                    is_deleted = False
-                    def handle_dialog(dialog):
-                        nonlocal is_deleted
-                        if "삭제" in dialog.message or "존재하지" in dialog.message:
-                            is_deleted = True
-                        dialog.dismiss()
+                    full_content = ""
 
-                    page.on("dialog", handle_dialog)
-                    try:
-                        page.goto(full_url, wait_until="domcontentloaded", timeout=5000)
-                    except Exception:
-                        page.remove_listener("dialog", handle_dialog)
-                        # 본문 파싱에 실패해도 제목·작성자 기반으로 누락 없이 저장
-                        content = ""
-                    else:
-                        if is_deleted:
-                            page.remove_listener("dialog", handle_dialog)
-                            penalize_deleted_author(author)
-                            continue
-                        post_container = page.frame(name="cafe_main") or page
-                        content = ""
-                        for sel in [".se-main-container", ".se-component-content", ".ContentRenderer", ".article_viewer", "[class*='ArticleViewer']"]:
-                            loc = post_container.locator(sel)
-                            if loc.count() > 0:
-                                joined = " ".join(t.strip() for t in loc.all_inner_texts() if t.strip())
-                                if len(joined) > 2:
-                                    content = joined
-                                    break
-                        page.remove_listener("dialog", handle_dialog)
-
-                clean_preview = re.sub(r"\s+", " ", content).strip()
-                if clean_preview == title.strip():
-                    clean_preview = ""
-                elif len(clean_preview) > 180:
-                    clean_preview = clean_preview[:180] + "..."
-
-                keywords = extract_keywords(title, clean_preview, author)
+                one_line_summary = make_smart_summary(title, full_content)
+                keywords = extract_keywords(title, full_content, author, member_key)
 
                 rows_to_upsert.append({
                     "article_id": article_id,
                     "title": title,
                     "author": author,
-                    "preview": clean_preview,
+                    "member_key": member_key,
+                    "preview": one_line_summary,
+                    "full_content": full_content[:2000],
                     "url": full_url,
                     "keywords": keywords,
                     "bonus_score": bonus_score
                 })
                 print(f"   [수집 완료 {idx}/{total_new}] [{author}] (화제+{bonus_score}) {title}")
 
-            # DB에 한 번에 일괄 저장 (네트워크 왕복 35회 -> 1회로 단축)
             if rows_to_upsert:
                 supabase.table("cafe_posts").upsert(rows_to_upsert).execute()
                 print(f"   -> 총 {len(rows_to_upsert)}개 DB 일괄 저장 완료!")
 
-            # 글삭튀 샘플 감시도 API로 0.2초 만에 처리
             update_status("running", "4/4. 기존 글 상태 정리 중...", 92)
             recent_unread = [
-                (aid, info["author"]) for aid, info in list(seen_map.items())[:10]
+                (aid, info["author"], info.get("member_key", "")) for aid, info in list(seen_map.items())[:10]
                 if not info.get("is_read") and aid not in current_board_ids and info.get("author") != "익명"
             ]
-            for aid, old_author in recent_unread[:2]:
+            for aid, old_author, old_mkey in recent_unread[:2]:
                 chk = fetch_article_via_api(page, aid)
                 if chk and chk["deleted"]:
-                    penalize_deleted_author(old_author)
+                    penalize_deleted_author(old_author, old_mkey)
                     supabase.table("cafe_posts").update({"is_read": True}).eq("article_id", aid).execute()
 
             cutoff = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
