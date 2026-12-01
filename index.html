@@ -7,7 +7,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
-    body { font-family: -apple-system, BlinkMacSystemFont, "Pretendard", sans-serif; background: #111827; color: #f3f4f6; padding: 14px; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Pretendard", sans-serif; background: #111827; color: #f3f4f6; padding: 14px; overflow-anchor: none; }
     header { position: sticky; top: 0; background: #111827; padding: 8px 0 10px; z-index: 10; border-bottom: 1px solid #1f2937; margin-bottom: 14px; }
     .top-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
     h1 { font-size: 16px; font-weight: 700; color: #60a5fa; }
@@ -28,13 +28,15 @@
 
     .card { background: #1f2937; border-radius: 12px; padding: 14px; margin-bottom: 12px; border: 1px solid #374151; transition: opacity 0.2s; }
     .card.read { opacity: 0.55; }
-    .meta { display: flex; justify-content: space-between; font-size: 11px; color: #9ca3af; margin-bottom: 6px; }
+    .meta { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: #9ca3af; margin-bottom: 6px; gap: 6px; }
+    .meta-left { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+    .meta-right { display: flex; align-items: center; gap: 6px; shrink: 0; }
     .score { font-weight: 700; color: #34d399; }
     .score.neg { color: #f87171; }
+    .btn-block-user { background: #3f1d24; border: 1px solid #7f1d1d; color: #fca5a5; padding: 2px 6px; border-radius: 5px; font-size: 10px; font-weight: 600; }
+    .btn-block-user:hover { background: #7f1d1d; color: #fff; }
     .title { font-size: 15px; font-weight: 600; color: #fff; text-decoration: none; display: block; margin-bottom: 8px; line-height: 1.4; }
     .preview { font-size: 13px; color: #d1d5db; line-height: 1.45; margin-bottom: 10px; word-break: break-all; }
-    .tags { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 12px; }
-    .tag { background: #111827; color: #93c5fd; font-size: 11px; padding: 3px 7px; border-radius: 6px; cursor: pointer; }
     .actions { display: flex; gap: 8px; }
     .actions button { flex: 1; padding: 8px; font-size: 13px; font-weight: 600; }
     .actions button.voted-like { background: #065f46; border-color: #10b981; color: #ecfdf5; }
@@ -55,12 +57,12 @@
   </style>
 </head>
 <body>
-  <header>
+  <header id="mainHeader">
     <div class="top-row">
       <h1 id="pageTitle">디메 맞춤 피드</h1>
       <div class="controls">
         <button id="autoLoopBtn" class="auto-on" onclick="toggleAutoLoop()">🔄 자동갱신 ON</button>
-        <button onclick="openKwModal()">⚙️ 키워드</button>
+        <button onclick="openKwModal()">⚙️ 키워드·차단</button>
         <button onclick="markAllRead()">모두 읽음</button>
         <button id="refreshBtn" onclick="manualRefresh()">새로고침</button>
       </div>
@@ -75,7 +77,7 @@
   <div id="scraperBanner" class="scraper-banner">
     <div class="scraper-top">
       <span id="scraperStep" class="scraper-step">수집 준비 중...</span>
-      <span id="scraperTimer" class="scraper-timer">경과 0초 · 약 45초 남음</span>
+      <span id="scraperTimer" class="scraper-timer">경과 0초 · 약 25초 남음</span>
     </div>
     <div class="scraper-track">
       <div id="scraperFill" class="scraper-fill"></div>
@@ -87,23 +89,23 @@
   <div id="kwModal" class="modal-bg" onclick="if(event.target===this) closeKwModal()">
     <div class="modal">
       <div class="modal-header">
-        <h2>키워드·작성자 가중치 관리</h2>
+        <h2>키워드·차단 이용자 관리</h2>
         <button onclick="closeKwModal()">닫기</button>
       </div>
       <div class="kw-form">
         <input type="text" id="newKwInput" placeholder="단어 또는 작성자:닉네임" />
-        <input type="number" id="newKwWeight" value="-10" />
+        <input type="number" id="newKwWeight" value="-100" />
         <button class="active" onclick="saveCustomKeyword()">적용</button>
       </div>
       <div style="font-size:11px; color:#9ca3af; margin-bottom:8px;">
-        * +5 이상: 최상단 추천 / -10 이하: 피드 자동 차단
+        * +5 이상: 최상단 추천 / -10 이하: 피드 영구 숨김 (초기화 시 복구)
       </div>
       <div id="kwList" class="kw-list"></div>
     </div>
   </div>
 
   <script>
- const SUPABASE_URL = "https://kfmqoicilcunpahxgyek.supabase.co";
+    const SUPABASE_URL = "https://kfmqoicilcunpahxgyek.supabase.co";
     const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtmbXFvaWNpbGN1bnBhaHhneWVrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU2ODY0NDcsImV4cCI6MjExMTI2MjQ0N30.s-amBbpBGMSVTMtaiQGVVwVBd8oxXGPGLfLgKwGFhB8";
     const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
@@ -112,12 +114,10 @@
     const WORKFLOW_FILE = "scrape.yml";
     let GITHUB_TOKEN = localStorage.getItem("dime_gh_token") || "";
 
-    // 진행 상태 및 자동 반복 설정 (localStorage 영구 저장으로 나갔다 들어와도 이어짐)
-    const EXPECTED_TOTAL_SEC = 25; // API 고속 수집 기준 평균 완료 시간(초)
+    const EXPECTED_TOTAL_SEC = 25;
     const AUTO_REPEAT_GAP_MS = 25000;
     let autoLoopEnabled = localStorage.getItem("dime_auto_loop") !== "false";
 
-    // 브라우저를 닫았다 열어도 이전 타이머 상태를 복원
     let localBootStart = parseInt(localStorage.getItem("dime_boot_start") || "0", 10);
     let lastFinishedTime = parseInt(localStorage.getItem("dime_last_finished") || "0", 10);
     let lastTriggerTime = localBootStart;
@@ -133,18 +133,13 @@
 
     function setBootStart(ts) {
       localBootStart = ts;
-      if (ts > 0) {
-        localStorage.setItem("dime_boot_start", String(ts));
-      } else {
-        localStorage.removeItem("dime_boot_start");
-      }
+      if (ts > 0) localStorage.setItem("dime_boot_start", String(ts));
+      else localStorage.removeItem("dime_boot_start");
     }
 
     function setLastFinished(ts) {
       lastFinishedTime = ts;
-      if (ts > 0) {
-        localStorage.setItem("dime_last_finished", String(ts));
-      }
+      if (ts > 0) localStorage.setItem("dime_last_finished", String(ts));
     }
 
     function updateAutoBtnUI() {
@@ -163,9 +158,7 @@
       autoLoopEnabled = !autoLoopEnabled;
       localStorage.setItem("dime_auto_loop", String(autoLoopEnabled));
       updateAutoBtnUI();
-      if (autoLoopEnabled && !wasRunning) {
-        triggerScrape(true);
-      }
+      if (autoLoopEnabled && !wasRunning) triggerScrape(true);
     }
 
     function formatSec(sec) {
@@ -177,8 +170,6 @@
 
     async function triggerScrape(isAuto = false) {
       const now = Date.now();
-
-      // 이미 진행 중인 작업이 있으면(나갔다 다시 들어온 경우 포함) 새로 호출하지 않고 기존 게이지만 이어서 표시
       if (localBootStart > 0 && (now - localBootStart < (EXPECTED_TOTAL_SEC + 20) * 1000)) {
         wasRunning = true;
         updateProgressUI();
@@ -196,8 +187,7 @@
         }
       }
 
-      if (now - lastTriggerTime < 25000) return;
-      if (wasRunning) return;
+      if (now - lastTriggerTime < 25000 || wasRunning) return;
       lastTriggerTime = now;
 
       const refreshBtn = document.getElementById("refreshBtn");
@@ -239,7 +229,6 @@
       }
     }
 
-    // UI 게이지 계산 로직 분리 (페이지 복귀 시 즉시 호출 가능)
     async function updateProgressUI(customBootMsg = "") {
       const now = Date.now();
       const banner = document.getElementById("scraperBanner");
@@ -295,7 +284,8 @@
         refreshBtn.disabled = false;
         refreshBtn.innerText = "새로고침";
 
-        await loadDataOnly();
+        // 자동 갱신 시 현재 읽던 스크롤 위치 유지하며 반영
+        await loadDataOnly(true);
         setTimeout(() => {
           if (!wasRunning) banner.classList.remove("show");
         }, 2500);
@@ -316,7 +306,6 @@
       }
     }
 
-    // 1초마다 게이지 갱신 + 2초마다 DB 상태 조회
     setInterval(async () => {
       pollCounter++;
       if (pollCounter % 2 === 1) {
@@ -328,11 +317,10 @@
       await updateProgressUI();
     }, 1000);
 
-    // 홈 버튼/다른 탭/뒤로가기에서 복귀했을 때 즉시 이어받기
     function onResumePage() {
       if (document.visibilityState === "visible") {
         updateProgressUI();
-        loadDataOnly();
+        loadDataOnly(true);
         if (autoLoopEnabled && !wasRunning && (Date.now() - lastFinishedTime >= AUTO_REPEAT_GAP_MS)) {
           triggerScrape(true);
         }
@@ -341,7 +329,7 @@
     document.addEventListener("visibilitychange", onResumePage);
     window.addEventListener("pageshow", onResumePage);
 
-    async function loadDataOnly() {
+    async function loadDataOnly(preserveScroll = false) {
       try {
         const threeDaysAgo = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
         const [postRes, weightRes] = await Promise.all([
@@ -354,7 +342,7 @@
         posts = postRes.data || [];
         weights = {};
         (weightRes.data || []).forEach(w => { weights[w.keyword] = w.weight; });
-        render();
+        render(preserveScroll);
       } catch (err) {
         document.getElementById("feed").innerHTML =
           `<p style="color:#f87171; padding:20px;">에러 발생:<br>${err.message || JSON.stringify(err)}</p>`;
@@ -362,22 +350,24 @@
     }
 
     async function manualRefresh() {
-      await loadDataOnly();
+      await loadDataOnly(false);
       triggerScrape(false);
     }
 
     async function init() {
       updateAutoBtnUI();
-      // 진행 중인 수집이 있으면 진입 즉시 기존 게이지부터 복원
-      if (wasRunning) {
-        updateProgressUI();
-      }
+      if (wasRunning) updateProgressUI();
       document.getElementById("feed").innerHTML = "로딩 중...";
-      await loadDataOnly();
+      await loadDataOnly(false);
       triggerScrape(false);
     }
 
     function calcScore(post) {
+      // 작성자 차단(-100 이하)이 걸린 경우 무조건 숨김 처리되도록 즉시 반환
+      const authorKey = post.author ? `작성자:${post.author}` : "";
+      if (authorKey && (weights[authorKey] || 0) <= -10) {
+        return weights[authorKey];
+      }
       const kwScore = (post.keywords || []).reduce((sum, kw) => sum + (weights[kw] || 0), 0);
       return kwScore + (post.bonus_score || 0);
     }
@@ -386,20 +376,25 @@
       sortMode = mode;
       document.getElementById("sortScore").classList.toggle("active", mode === "score");
       document.getElementById("sortTime").classList.toggle("active", mode === "time");
-      render();
+      render(false);
     }
 
     function toggleUnreadOnly() {
       unreadOnly = !unreadOnly;
       document.getElementById("toggleUnread").classList.toggle("active", unreadOnly);
-      render();
+      render(false);
     }
 
+    // 글 클릭 시 전체 재렌더링하지 않아 화면 위치가 전혀 밀리지 않음
     async function markRead(articleId) {
       const target = posts.find(p => p.article_id === articleId);
       if (target && !target.is_read) {
         target.is_read = true;
-        render();
+        const cardEl = document.querySelector(`.card[data-id="${articleId}"]`);
+        if (cardEl) {
+          if (unreadOnly) cardEl.remove();
+          else cardEl.classList.add("read");
+        }
         await db.from("cafe_posts").update({ is_read: true }).eq("article_id", articleId);
       }
     }
@@ -408,8 +403,19 @@
       const unreadIds = posts.filter(p => !p.is_read).map(p => p.article_id);
       if (unreadIds.length === 0) return;
       posts.forEach(p => { p.is_read = true; });
-      render();
+      render(true);
       await db.from("cafe_posts").update({ is_read: true }).in("article_id", unreadIds);
+    }
+
+    // 이용자 원클릭 즉시 차단
+    async function blockAuthor(author) {
+      if (!author || author === "익명") return;
+      if (!confirm(`'${author}' 님의 글을 피드에서 앞으로 모두 숨길까요?`)) return;
+
+      const kw = `작성자:${author}`;
+      weights[kw] = -100;
+      render(true);
+      await db.from("cafe_weights").upsert({ keyword: kw, weight: -100 });
     }
 
     async function vote(articleId, delta) {
@@ -439,18 +445,13 @@
       });
 
       target.is_read = true;
-      render();
+      // 추천/비추천 시에도 현재 보던 스크롤 위치 유지
+      render(true);
 
       if (updates.length > 0) {
         await db.from("cafe_weights").upsert(updates);
       }
       await db.from("cafe_posts").update({ is_read: true }).eq("article_id", articleId);
-    }
-
-    function quickEditTag(kw) {
-      openKwModal();
-      document.getElementById("newKwInput").value = kw;
-      document.getElementById("newKwWeight").value = kw.startsWith("작성자:") ? -10 : (weights[kw] || 0) - 5;
     }
 
     function openKwModal() {
@@ -460,7 +461,7 @@
 
     function closeKwModal() {
       document.getElementById("kwModal").classList.remove("open");
-      render();
+      render(true);
     }
 
     async function saveCustomKeyword(kwArg, weightArg) {
@@ -478,12 +479,12 @@
       const entries = Object.entries(weights).filter(([_, w]) => w !== 0).sort((a, b) => b[1] - a[1]);
       const listEl = document.getElementById("kwList");
       if (entries.length === 0) {
-        listEl.innerHTML = "<p style='color:#9ca3af; font-size:12px; text-align:center; padding:20px;'>등록된 가중치 키워드가 없습니다.</p>";
+        listEl.innerHTML = "<p style='color:#9ca3af; font-size:12px; text-align:center; padding:20px;'>등록된 가중치·차단 목록이 없습니다.</p>";
         return;
       }
       listEl.innerHTML = entries.map(([k, w]) => `
         <div class="kw-item">
-          <span>#${k} <strong style="color:${w > 0 ? '#34d399' : '#f87171'}">(${w > 0 ? '+' + w : w})</strong></span>
+          <span>#${k} <strong style="color:${w > 0 ? '#34d399' : '#f87171'}">(${w <= -100 ? '차단됨' : (w > 0 ? '+' + w : w)})</strong></span>
           <div class="kw-btns">
             <button onclick="saveCustomKeyword('${k}', ${w + 5})">+5</button>
             <button onclick="saveCustomKeyword('${k}', ${w - 5})">-5</button>
@@ -493,7 +494,35 @@
       `).join('');
     }
 
-    function render() {
+    // 현재 화면 상단에 보이는 기준 카드 위치를 기억해 재렌더링 후에도 그대로 고정
+    function captureScrollAnchor() {
+      if (window.scrollY < 40) return null;
+      const headerHeight = document.getElementById("mainHeader")?.offsetHeight || 90;
+      const cards = document.querySelectorAll("#feed .card[data-id]");
+      for (const card of cards) {
+        const rect = card.getBoundingClientRect();
+        if (rect.bottom > headerHeight) {
+          return { id: card.getAttribute("data-id"), top: rect.top };
+        }
+      }
+      return null;
+    }
+
+    function restoreScrollAnchor(anchor) {
+      if (!anchor) return;
+      const targetCard = document.querySelector(`#feed .card[data-id="${anchor.id}"]`);
+      if (targetCard) {
+        const newTop = targetCard.getBoundingClientRect().top;
+        const diff = newTop - anchor.top;
+        if (Math.abs(diff) > 1) {
+          window.scrollBy(0, diff);
+        }
+      }
+    }
+
+    function render(preserveScroll = false) {
+      const anchor = preserveScroll ? captureScrollAnchor() : null;
+
       let list = posts.map(p => ({ ...p, score: calcScore(p) }));
       list = list.filter(p => p.score > -10);
       if (unreadOnly) list = list.filter(p => !p.is_read);
@@ -512,18 +541,21 @@
 
       feedEl.innerHTML = list.map(p => {
         const myVote = votedMap[p.article_id];
+        const safeAuthor = (p.author || "익명").replace(/'/g, "\\'");
+        const canBlock = p.author && p.author !== "익명";
         return `
-        <div class="card ${p.is_read ? 'read' : ''}">
+        <div class="card ${p.is_read ? 'read' : ''}" data-id="${p.article_id}">
           <div class="meta">
-            <span class="score ${p.score < 0 ? 'neg' : ''}">
-              점수: ${p.score}점 ${p.bonus_score > 0 ? `<span style="color:#fb923c;">(🔥+${p.bonus_score})</span>` : ''} · 
-              <span 
-                style="${p.author && p.author !== '익명' ? 'cursor:pointer; text-decoration:underline; text-underline-offset:3px; color:#fbbf24;' : ''}"
-                onclick="${p.author && p.author !== '익명' ? `quickEditTag('작성자:${p.author.replace(/'/g, "\\'")}')` : ''}">
-                👤 ${p.author || '익명'}
+            <div class="meta-left">
+              <span class="score ${p.score < 0 ? 'neg' : ''}">
+                점수: ${p.score}점 ${p.bonus_score > 0 ? `<span style="color:#fb923c;">(🔥+${p.bonus_score})</span>` : ''} · 
+                <span style="color:#fbbf24;">👤 ${p.author || '익명'}</span>
               </span>
-            </span>
-            <span>${new Date(p.created_at).toLocaleTimeString('ko-KR', {hour: '2-digit', minute:'2-digit'})}</span>
+            </div>
+            <div class="meta-right">
+              ${canBlock ? `<button class="btn-block-user" onclick="blockAuthor('${safeAuthor}')">🚫 차단</button>` : ''}
+              <span>${new Date(p.created_at).toLocaleTimeString('ko-KR', {hour: '2-digit', minute:'2-digit'})}</span>
+            </div>
           </div>
           <a class="title" href="${p.url}" target="_blank" onclick="markRead('${p.article_id}')">${p.title}</a>
           ${p.preview && p.preview.trim() !== p.title.trim() ? `<div class="preview">${p.preview}</div>` : ''}
@@ -537,6 +569,10 @@
           </div>
         </div>
       `}).join('');
+
+      if (anchor) {
+        restoreScrollAnchor(anchor);
+      }
     }
 
     init();
