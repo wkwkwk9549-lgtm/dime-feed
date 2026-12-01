@@ -157,7 +157,8 @@
     let weights = {};
     let expandedIds = new Set();
     let votedMap = JSON.parse(localStorage.getItem("dime_voted_map") || "{}");
-
+    let lastViewedArticleId = null; // 방금 클릭해서 읽은 글 ID 기억
+    let currentOrderIds = [];       // 현재 화면에 표시 중인 글 순서 고정용
     // 네이버 카페 앱으로 열기 (Android Intent / iOS 딥링크 / PC 웹 자동 분기)
     function openInCafeApp(articleId, fallbackUrl) {
       markRead(articleId);
@@ -356,7 +357,7 @@
         refreshBtn.disabled = false;
         refreshBtn.innerText = "새로고침";
 
-        await loadDataOnly(true);
+        await loadDataOnly(true, true);        
         setTimeout(() => {
           if (!wasRunning) banner.classList.remove("show");
         }, 2500);
@@ -388,10 +389,22 @@
       await updateProgressUI();
     }, 1000);
 
-    function onResumePage() {
+   function onResumePage() {
       if (document.visibilityState === "visible") {
         updateProgressUI();
-        loadDataOnly(true);
+
+        // 방금 보고 돌아온 글이 있다면 그 글의 위치를 화면 상단 헤더 바로 아래로 정확히 복원
+        if (lastViewedArticleId) {
+          const targetCard = document.querySelector(`#feed .card[data-id="${lastViewedArticleId}"]`);
+          if (targetCard) {
+            const headerH = document.getElementById("mainHeader")?.offsetHeight || 110;
+            const rect = targetCard.getBoundingClientRect();
+            window.scrollBy(0, rect.top - headerH - 12);
+          }
+          lastViewedArticleId = null;
+        }
+
+        // 복귀 시 전체 목록을 강제로 다시 섞지 않고, 백그라운드 수집 타이머만 체크
         if (autoLoopEnabled && !wasRunning && (Date.now() - lastFinishedTime >= AUTO_REPEAT_GAP_MS)) {
           triggerScrape(true);
         }
@@ -400,7 +413,7 @@
     document.addEventListener("visibilitychange", onResumePage);
     window.addEventListener("pageshow", onResumePage);
 
-    async function loadDataOnly(preserveScroll = false) {
+    async function loadDataOnly(preserveScroll = false, keepOrder = false) {
       try {
         const threeDaysAgo = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
         const [postRes, weightRes] = await Promise.all([
@@ -413,7 +426,7 @@
         posts = postRes.data || [];
         weights = {};
         (weightRes.data || []).forEach(w => { weights[w.keyword] = w.weight; });
-        render(preserveScroll);
+        render(preserveScroll, keepOrder);
       } catch (err) {
         document.getElementById("feed").innerHTML =
           `<p style="color:#f87171; padding:20px;">에러 발생:<br>${err.message || JSON.stringify(err)}</p>`;
@@ -484,14 +497,15 @@
       }
     }
 
-    async function markRead(articleId) {
+ async function markRead(articleId) {
+      lastViewedArticleId = articleId; // 돌아왔을 때 위치 복원용으로 기록
       const target = posts.find(p => p.article_id === articleId);
       if (target && !target.is_read) {
         target.is_read = true;
         const cardEl = document.querySelector(`.card[data-id="${articleId}"]`);
         if (cardEl) {
-          if (unreadOnly && !expandedIds.has(articleId)) cardEl.remove();
-          else cardEl.classList.add("read");
+          // 안읽음만 모드라도 당장 지워서 아래 글들이 위로 튀어 올라오지 않게 흐리게만 표시
+          cardEl.classList.add("read");
         }
         await db.from("cafe_posts").update({ is_read: true }).eq("article_id", articleId);
       }
@@ -626,12 +640,12 @@
       }
     }
 
-    function render(preserveScroll = false) {
+    function render(preserveScroll = false, keepOrder = false) {
       const anchor = preserveScroll ? captureScrollAnchor() : null;
 
       let list = posts.map(p => ({ ...p, score: calcScore(p) }));
       list = list.filter(p => p.score > -10);
-      if (unreadOnly) list = list.filter(p => !p.is_read || expandedIds.has(p.article_id));
+      if (unreadOnly) list = list.filter(p => !p.is_read || expandedIds.has(p.article_id) || p.article_id === lastViewedArticleId);
 
       if (searchQuery) {
         list = list.filter(p =>
@@ -642,10 +656,22 @@
         );
       }
 
-      if (sortMode === "score") {
+      if (keepOrder && currentOrderIds.length > 0) {
+        // 기존에 화면에 있던 글들은 순서를 그대로 유지하고, 새로 수집된 글만 맨 위에 배치
+        const orderMap = new Map(currentOrderIds.map((id, idx) => [id, idx]));
+        list.sort((a, b) => {
+          const idxA = orderMap.has(a.article_id) ? orderMap.get(a.article_id) : -1;
+          const idxB = orderMap.has(b.article_id) ? orderMap.get(b.article_id) : -1;
+          if (idxA === -1 && idxB === -1) return b.score - a.score;
+          if (idxA === -1) return -1;
+          if (idxB === -1) return 1;
+          return idxA - idxB;
+        });
+      } else if (sortMode === "score") {
         list.sort((a, b) => b.score - a.score || new Date(b.created_at) - new Date(a.created_at));
       }
 
+      currentOrderIds = list.map(p => p.article_id);
       document.getElementById("pageTitle").innerText = `디메 피드 (${list.length})`;
 
       const feedEl = document.getElementById("feed");
