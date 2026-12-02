@@ -15,15 +15,8 @@
     button { background: #1f2937; color: #e5e7eb; border: 1px solid #374151; padding: 6px 9px; border-radius: 8px; font-size: 12px; cursor: pointer; }
     button:disabled { opacity: 0.45; cursor: not-allowed; }
     button.active { background: #2563eb; border-color: #3b82f6; color: #fff; font-weight: 600; }
+    button.hot-active { background: #9a3412; border-color: #ea580c; color: #ffedd5; font-weight: 600; }
     button.auto-on { background: #065f46; border-color: #10b981; color: #ecfdf5; font-weight: 600; }
-
-    /* 실시간 검색 바 */
-    .search-row { display: flex; gap: 6px; margin-top: 8px; }
-    .search-box { position: relative; flex: 1; }
-    .search-box input { width: 100%; background: #1f2937; border: 1px solid #374151; color: #f3f4f6; padding: 7px 28px 7px 10px; border-radius: 8px; font-size: 12.5px; outline: none; }
-    .search-box input:focus { border-color: #3b82f6; }
-    .search-clear { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); background: transparent; border: none; color: #9ca3af; font-size: 13px; padding: 2px 5px; display: none; }
-    .search-clear.show { display: block; }
 
     /* 진행 상태 배너 */
     .scraper-banner { display: none; background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; }
@@ -45,14 +38,13 @@
     .btn-block-user:hover { background: #7f1d1d; color: #fff; }
     .title { font-size: 15px; font-weight: 600; color: #fff; text-decoration: none; display: block; margin-bottom: 8px; line-height: 1.4; cursor: pointer; }
 
-    /* 한 줄 요약 및 본문 펼쳐보기 */
+    /* 한 줄 요약 및 본문·주요 댓글 펼쳐보기 */
     .summary-box { background: #111827; border-left: 3px solid #3b82f6; padding: 7px 10px; border-radius: 0 8px 8px 0; font-size: 12.5px; color: #e5e7eb; line-height: 1.45; margin-bottom: 8px; word-break: break-all; }
     .summary-badge { color: #60a5fa; font-weight: 700; margin-right: 4px; }
     .full-body { display: none; background: #111827; padding: 10px; border-radius: 8px; font-size: 13px; color: #d1d5db; line-height: 1.55; margin-bottom: 8px; white-space: pre-line; word-break: break-all; border: 1px solid #374151; }
     .full-body.open { display: block; }
-    .body-toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
-    .btn-expand { background: transparent; border: none; color: #93c5fd; font-size: 11.5px; padding: 2px 0; font-weight: 600; }
-    .btn-cafe-app { background: #064e3b; border: 1px solid #059669; color: #6ee7b7; padding: 4px 8px; border-radius: 6px; font-size: 11px; font-weight: 700; }
+    .comment-section { margin-top: 8px; padding-top: 8px; border-top: 1px dashed #374151; color: #fcd34d; font-size: 12.5px; line-height: 1.5; }
+    .btn-expand { background: transparent; border: none; color: #93c5fd; font-size: 11.5px; padding: 2px 0 8px; display: inline-block; font-weight: 600; }
 
     .actions { display: flex; gap: 8px; }
     .actions button { flex: 1; padding: 8px; font-size: 13px; font-weight: 600; }
@@ -88,19 +80,14 @@
       <button id="sortScore" onclick="setSort('score')">추천순</button>
       <button id="sortTime" onclick="setSort('time')">최신순</button>
       <button id="toggleUnread" onclick="toggleUnreadOnly()">안읽음만</button>
-    </div>
-    <div class="search-row">
-      <div class="search-box">
-        <input type="text" id="searchInput" placeholder="🔍 제목·본문·작성자 실시간 검색..." oninput="onSearchInput()" />
-        <button id="searchClearBtn" class="search-clear" onclick="clearSearch()">✕</button>
-      </div>
+      <button id="toggleHot" onclick="toggleHotOnly()">🔥 화제글만</button>
     </div>
   </header>
 
   <div id="scraperBanner" class="scraper-banner">
     <div class="scraper-top">
       <span id="scraperStep" class="scraper-step">수집 준비 중...</span>
-      <span id="scraperTimer" class="scraper-timer">경과 0초 · 약 25초 남음</span>
+      <span id="scraperTimer" class="scraper-timer">경과 0초 · 약 20초 남음</span>
     </div>
     <div class="scraper-track">
       <div id="scraperFill" class="scraper-fill"></div>
@@ -138,7 +125,7 @@
     const WORKFLOW_FILE = "scrape.yml";
     let GITHUB_TOKEN = localStorage.getItem("dime_gh_token") || "";
 
-    const EXPECTED_TOTAL_SEC = 25;
+    const EXPECTED_TOTAL_SEC = 20; // Promise.all 병렬 수집 반영
     const AUTO_REPEAT_GAP_MS = 25000;
     let autoLoopEnabled = localStorage.getItem("dime_auto_loop") !== "false";
 
@@ -151,15 +138,15 @@
 
     let sortMode = localStorage.getItem("dime_sort_mode") || "score";
     let unreadOnly = localStorage.getItem("dime_unread_only") === "true";
-    let searchQuery = "";
+    let hotOnly = localStorage.getItem("dime_hot_only") === "true";
 
     let posts = [];
     let weights = {};
     let expandedIds = new Set();
     let votedMap = JSON.parse(localStorage.getItem("dime_voted_map") || "{}");
-    let lastViewedArticleId = null; // 방금 클릭해서 읽은 글 ID 기억
-    let currentOrderIds = [];       // 현재 화면에 표시 중인 글 순서 고정용
-    // 네이버 카페 앱으로 열기 (Android Intent / iOS 딥링크 / PC 웹 자동 분기)
+    let lastViewedArticleId = null;
+    let currentOrderIds = [];
+
     function openInCafeApp(articleId, fallbackUrl) {
       markRead(articleId);
       const ua = navigator.userAgent || "";
@@ -183,25 +170,11 @@
       }
     }
 
-    function onSearchInput() {
-      const val = document.getElementById("searchInput").value;
-      searchQuery = val.trim().toLowerCase();
-      document.getElementById("searchClearBtn").classList.toggle("show", val.length > 0);
-      render(false);
-    }
-
-    function clearSearch() {
-      const input = document.getElementById("searchInput");
-      input.value = "";
-      searchQuery = "";
-      document.getElementById("searchClearBtn").classList.remove("show");
-      render(false);
-    }
-
     function syncFilterButtonsUI() {
       document.getElementById("sortScore").classList.toggle("active", sortMode === "score");
       document.getElementById("sortTime").classList.toggle("active", sortMode === "time");
       document.getElementById("toggleUnread").classList.toggle("active", unreadOnly);
+      document.getElementById("toggleHot").classList.toggle("hot-active", hotOnly);
     }
 
     function setBootStart(ts) {
@@ -325,7 +298,7 @@
         let startMs = localBootStart || now;
         if (latestStatus.status === "running" && latestStatus.started_at) {
           const pyStartMs = new Date(latestStatus.started_at).getTime();
-          startMs = localBootStart > 0 ? Math.min(localBootStart, pyStartMs - 10000) : (pyStartMs - 10000);
+          startMs = localBootStart > 0 ? Math.min(localBootStart, pyStartMs - 8000) : (pyStartMs - 8000);
         }
 
         const elapsed = Math.max(1, Math.floor((now - startMs) / 1000));
@@ -336,9 +309,9 @@
           : timePercent;
 
         if (latestStatus.status === "running") {
-          stepEl.innerText = latestStatus.step_message || "새 글 고속 수집 중...";
+          stepEl.innerText = latestStatus.step_message || "새 글 병렬 수집 중...";
         } else {
-          stepEl.innerText = customBootMsg || (elapsed < 10 ? "GitHub 서버 부팅 중..." : "카페 접속 및 새 글 확인 중...");
+          stepEl.innerText = customBootMsg || (elapsed < 8 ? "GitHub 서버 부팅 중..." : "카페 접속 및 새 글 확인 중...");
         }
 
         fillEl.style.width = `${targetPercent}%`;
@@ -350,17 +323,19 @@
         wasRunning = false;
         setBootStart(0);
         setLastFinished(now);
-        stepEl.innerText = "✅ 새 글 반영 완료!";
+        stepEl.innerText = latestStatus.step_message && latestStatus.step_message.includes("만료")
+          ? latestStatus.step_message
+          : "✅ 새 글 반영 완료!";
         timerEl.innerText = autoLoopEnabled ? "25초 후 다음 갱신" : "업데이트됨";
         fillEl.style.width = "100%";
 
         refreshBtn.disabled = false;
         refreshBtn.innerText = "새로고침";
 
-        await loadDataOnly(true, true);        
+        await loadDataOnly(true, true);
         setTimeout(() => {
           if (!wasRunning) banner.classList.remove("show");
-        }, 2500);
+        }, 3000);
 
       } else if (!isRunning) {
         if (localBootStart > 0 && now - localBootStart >= maxBootWindow) {
@@ -389,22 +364,20 @@
       await updateProgressUI();
     }, 1000);
 
-   function onResumePage() {
+    function onResumePage() {
       if (document.visibilityState === "visible") {
         updateProgressUI();
 
-        // 방금 보고 돌아온 글이 있다면 그 글의 위치를 화면 상단 헤더 바로 아래로 정확히 복원
         if (lastViewedArticleId) {
           const targetCard = document.querySelector(`#feed .card[data-id="${lastViewedArticleId}"]`);
           if (targetCard) {
-            const headerH = document.getElementById("mainHeader")?.offsetHeight || 110;
+            const headerH = document.getElementById("mainHeader")?.offsetHeight || 100;
             const rect = targetCard.getBoundingClientRect();
             window.scrollBy(0, rect.top - headerH - 12);
           }
           lastViewedArticleId = null;
         }
 
-        // 복귀 시 전체 목록을 강제로 다시 섞지 않고, 백그라운드 수집 타이머만 체크
         if (autoLoopEnabled && !wasRunning && (Date.now() - lastFinishedTime >= AUTO_REPEAT_GAP_MS)) {
           triggerScrape(true);
         }
@@ -434,7 +407,7 @@
     }
 
     async function manualRefresh() {
-      await loadDataOnly(false);
+      await loadDataOnly(false, false);
       triggerScrape(false);
     }
 
@@ -443,7 +416,7 @@
       syncFilterButtonsUI();
       if (wasRunning) updateProgressUI();
       document.getElementById("feed").innerHTML = "로딩 중...";
-      await loadDataOnly(false);
+      await loadDataOnly(false, false);
       triggerScrape(false);
     }
 
@@ -470,14 +443,21 @@
       sortMode = mode;
       localStorage.setItem("dime_sort_mode", sortMode);
       syncFilterButtonsUI();
-      render(false);
+      render(false, false);
     }
 
     function toggleUnreadOnly() {
       unreadOnly = !unreadOnly;
       localStorage.setItem("dime_unread_only", String(unreadOnly));
       syncFilterButtonsUI();
-      render(false);
+      render(false, false);
+    }
+
+    function toggleHotOnly() {
+      hotOnly = !hotOnly;
+      localStorage.setItem("dime_hot_only", String(hotOnly));
+      syncFilterButtonsUI();
+      render(false, false);
     }
 
     async function toggleExpandBody(articleId) {
@@ -488,23 +468,22 @@
       if (expandedIds.has(articleId)) {
         expandedIds.delete(articleId);
         bodyEl.classList.remove("open");
-        btnEl.innerText = "▼ 본문 전체 펼치기";
+        btnEl.innerText = "▼ 본문·댓글 펼치기";
       } else {
         expandedIds.add(articleId);
         bodyEl.classList.add("open");
-        btnEl.innerText = "▲ 본문 접기";
+        btnEl.innerText = "▲ 접기";
         await markRead(articleId);
       }
     }
 
- async function markRead(articleId) {
-      lastViewedArticleId = articleId; // 돌아왔을 때 위치 복원용으로 기록
+    async function markRead(articleId) {
+      lastViewedArticleId = articleId;
       const target = posts.find(p => p.article_id === articleId);
       if (target && !target.is_read) {
         target.is_read = true;
         const cardEl = document.querySelector(`.card[data-id="${articleId}"]`);
         if (cardEl) {
-          // 안읽음만 모드라도 당장 지워서 아래 글들이 위로 튀어 올라오지 않게 흐리게만 표시
           cardEl.classList.add("read");
         }
         await db.from("cafe_posts").update({ is_read: true }).eq("article_id", articleId);
@@ -515,7 +494,7 @@
       const unreadIds = posts.filter(p => !p.is_read).map(p => p.article_id);
       if (unreadIds.length === 0) return;
       posts.forEach(p => { p.is_read = true; });
-      render(true);
+      render(true, true);
       await db.from("cafe_posts").update({ is_read: true }).in("article_id", unreadIds);
     }
 
@@ -534,7 +513,7 @@
         upsertRows.push({ keyword: kwKey, weight: -100 });
       }
 
-      render(true);
+      render(true, true);
       await db.from("cafe_weights").upsert(upsertRows);
     }
 
@@ -567,7 +546,7 @@
         });
 
       target.is_read = true;
-      render(true);
+      render(true, true);
 
       if (updates.length > 0) {
         await db.from("cafe_weights").upsert(updates);
@@ -582,7 +561,7 @@
 
     function closeKwModal() {
       document.getElementById("kwModal").classList.remove("open");
-      render(true);
+      render(true, true);
     }
 
     async function saveCustomKeyword(kwArg, weightArg) {
@@ -619,7 +598,7 @@
 
     function captureScrollAnchor() {
       if (window.scrollY < 40) return null;
-      const headerHeight = document.getElementById("mainHeader")?.offsetHeight || 110;
+      const headerHeight = document.getElementById("mainHeader")?.offsetHeight || 100;
       const cards = document.querySelectorAll("#feed .card[data-id]");
       for (const card of cards) {
         const rect = card.getBoundingClientRect();
@@ -640,24 +619,25 @@
       }
     }
 
+    function formatExpandedHtml(fullText) {
+      if (!fullText) return "";
+      const marker = "[💬 주요 댓글]";
+      const idx = fullText.indexOf(marker);
+      if (idx === -1) return fullText;
+      const bodyPart = fullText.slice(0, idx).trim();
+      const commentPart = fullText.slice(idx).trim();
+      return `${bodyPart ? bodyPart + "\n" : ""}<div class="comment-section">${commentPart}</div>`;
+    }
+
     function render(preserveScroll = false, keepOrder = false) {
       const anchor = preserveScroll ? captureScrollAnchor() : null;
 
       let list = posts.map(p => ({ ...p, score: calcScore(p) }));
       list = list.filter(p => p.score > -10);
       if (unreadOnly) list = list.filter(p => !p.is_read || expandedIds.has(p.article_id) || p.article_id === lastViewedArticleId);
-
-      if (searchQuery) {
-        list = list.filter(p =>
-          (p.title || "").toLowerCase().includes(searchQuery) ||
-          (p.preview || "").toLowerCase().includes(searchQuery) ||
-          (p.full_content || "").toLowerCase().includes(searchQuery) ||
-          (p.author || "").toLowerCase().includes(searchQuery)
-        );
-      }
+      if (hotOnly) list = list.filter(p => (p.bonus_score || 0) > 0);
 
       if (keepOrder && currentOrderIds.length > 0) {
-        // 기존에 화면에 있던 글들은 순서를 그대로 유지하고, 새로 수집된 글만 맨 위에 배치
         const orderMap = new Map(currentOrderIds.map((id, idx) => [id, idx]));
         list.sort((a, b) => {
           const idxA = orderMap.has(a.article_id) ? orderMap.get(a.article_id) : -1;
@@ -688,7 +668,8 @@
         const canBlock = p.author && p.author !== "익명";
         const isExpanded = expandedIds.has(p.article_id);
         const hasSummary = p.preview && p.preview.trim() !== p.title.trim();
-        const hasFullBody = p.full_content && p.full_content.trim().length > (p.preview || "").length + 10;
+        const hasComments = (p.full_content || "").includes("[💬 주요 댓글]");
+        const hasFullBody = p.full_content && (hasComments || p.full_content.trim().length > (p.preview || "").length + 10);
 
         return `
         <div class="card ${p.is_read ? 'read' : ''}" data-id="${p.article_id}">
@@ -707,14 +688,11 @@
           <a class="title" href="${p.url}" onclick="event.preventDefault(); openInCafeApp('${p.article_id}', '${safeUrl}')">${p.title}</a>
           ${hasSummary ? `<div class="summary-box"><span class="summary-badge">💡 요약</span>${p.preview}</div>` : ''}
           ${hasFullBody ? `
-            <div id="body-${p.article_id}" class="full-body ${isExpanded ? 'open' : ''}">${p.full_content}</div>
+            <div id="body-${p.article_id}" class="full-body ${isExpanded ? 'open' : ''}">${formatExpandedHtml(p.full_content)}</div>
             <button id="expand-btn-${p.article_id}" class="btn-expand" onclick="toggleExpandBody('${p.article_id}')">
-              ${isExpanded ? '▲ 본문 접기' : '▼ 본문 전체 펼치기'}
+              ${isExpanded ? '▲ 접기' : (hasComments ? '▼ 본문·주요 댓글 펼치기' : '▼ 본문 전체 펼치기')}
             </button>
           ` : ''}
-            </div>
-            <button class="btn-cafe-app" onclick="openInCafeApp('${p.article_id}', '${safeUrl}')">📱 카페 앱으로 열기</button>
-          </div>
           <div class="actions">
             <button class="btn-like ${myVote === 'like' ? 'voted-like' : ''}" onclick="vote('${p.article_id}', 1)">
               ${myVote === 'like' ? '👍 좋아요 (취소)' : '👍 좋아요 (+1)'}
