@@ -229,7 +229,6 @@ def parse_article_json(raw: str, status: int):
             is_author_reply = bool(c.get("isArticleWriter")) or (member_key and c_mkey == member_key) or (nick and c_nick == nick)
             sympathy = int(c.get("sympathyCount") or c.get("likeCount") or 0)
 
-            # 작성자 댓글 우선(+100), 그다음 공감수 순 정렬
             priority = (100 if is_author_reply else 0) + sympathy
             prefix = "✍️글쓴이" if is_author_reply else (f"👍{sympathy}" if sympathy > 0 else "💬")
             if len(c_body) > 90:
@@ -283,7 +282,7 @@ def run():
     is_session_expired = False
     update_status("running", "1/4. 기존 글 및 가중치 조회 중...", 25, reset_start=True)
     print("1. Supabase 기존 글 및 가중치 조회 중...")
-    res = supabase.table("cafe_posts").select("article_id, author, member_key, is_read").order("created_at", desc=True).limit(300).execute()
+    res = supabase.table("cafe_posts").select("article_id, title, author, member_key, is_read, bonus_score").order("created_at", desc=True).limit(300).execute()
     seen_map = {row["article_id"]: row for row in res.data}
 
     w_res = supabase.table("cafe_weights").select("keyword, weight").execute()
@@ -317,6 +316,7 @@ def run():
             links = target_container.locator("a[href*='/articles/'], a.article").all()
 
             targets = []
+            hot_refresh_targets = []  # 기존 글 중 화제점수가 상승해 댓글·본문 갱신이 필요한 글
             temp_seen = set()
             current_board_ids = set()
 
@@ -374,20 +374,25 @@ def run():
                 if article_id not in seen_map:
                     clean_url = f"https://cafe.naver.com/f-e/cafes/{CAFE_ID}/articles/{article_id}"
                     targets.append((article_id, title, author, bonus_score, clean_url))
-                elif bonus_score > 0:
-                    supabase.table("cafe_posts").update({"bonus_score": bonus_score}).eq("article_id", article_id).execute()
+                else:
+                    old_bonus = seen_map[article_id].get("bonus_score") or 0
+                    if bonus_score > old_bonus:
+                        # 기존 글의 화제 점수가 상승했으면 최신 댓글·본문도 함께 업데이트 대상에 추가
+                        hot_refresh_targets.append((article_id, title, author, bonus_score))
+                    elif bonus_score > 0 and bonus_score != old_bonus:
+                        supabase.table("cafe_posts").update({"bonus_score": bonus_score}).eq("article_id", article_id).execute()
 
                 if len(targets) >= 35:
                     break
 
             total_new = len(targets)
-            print(f"3. 수집 대상 새 글: {total_new}개 (Promise.all 병렬 수집 시작)")
-            update_status("running", f"3/4. 새 글 {total_new}개 병렬 수집 중...", 60)
+            hot_refresh_targets = hot_refresh_targets[:6]
+            print(f"3. 수집 대상 새 글: {total_new}개 / 화제성 상승 갱신: {len(hot_refresh_targets)}개")
+            update_status("running", f"3/4. 새 글 {total_new}개 및 화제글 병렬 수집 중...", 60)
 
-            # Promise.all로 35개 게시글을 한 번에 병렬 조회
             ordered_targets = list(reversed(targets))
-            target_ids = [t[0] for t in ordered_targets]
-            api_results = fetch_articles_batch_via_api(page, target_ids, batch_size=7) if target_ids else {}
+            all_batch_ids = [t[0] for t in ordered_targets] + [h[0] for h in hot_refresh_targets]
+            api_results = fetch_articles_batch_via_api(page, all_batch_ids, batch_size=7) if all_batch_ids else {}
 
             rows_to_upsert = []
 
@@ -411,7 +416,6 @@ def run():
                 one_line_summary = make_smart_summary(title, full_content)
                 keywords = extract_keywords(title, f"{full_content} {comments_text}", author, member_key)
 
-                # 본문 하단에 주요 댓글(작성자/베스트 댓글) 결합
                 combined_body = full_content[:1600]
                 if comments_text:
                     sep = "\n\n" if combined_body else ""
@@ -436,7 +440,30 @@ def run():
 
             if rows_to_upsert:
                 supabase.table("cafe_posts").upsert(rows_to_upsert).execute()
-                print(f"   -> 총 {len(rows_to_upsert)}개 DB 일괄 저장 완료!")
+                print(f"   -> 신규 {len(rows_to_upsert)}개 DB 일괄 저장 완료!")
+
+            # 화제성 상승 기존 글의 댓글·요약·화제점수 실시간 갱신
+            for aid, h_title, h_author, new_bonus in hot_refresh_targets:
+                api_res = api_results.get(aid)
+                if not api_res or api_res.get("deleted"):
+                    continue
+                full_content = api_res["content"]
+                comments_text = api_res["comments_text"]
+                m_key = api_res["member_key"] or seen_map[aid].get("member_key", "")
+                real_author = api_res["author"] or h_author
+
+                combined_body = full_content[:1600]
+                if comments_text:
+                    sep = "\n\n" if combined_body else ""
+                    combined_body = f"{combined_body}{sep}[💬 주요 댓글]\n{comments_text}"
+
+                update_payload = {
+                    "bonus_score": new_bonus,
+                    "full_content": combined_body[:2000],
+                    "keywords": extract_keywords(h_title, f"{full_content} {comments_text}", real_author, m_key)
+                }
+                supabase.table("cafe_posts").update(update_payload).eq("article_id", aid).execute()
+                print(f"   [화제성 상승 갱신] (🔥+{new_bonus}) {h_title}")
 
             update_status("running", "4/4. 기존 글 및 오래된 데이터 정리 중...", 92)
             recent_unread = [
