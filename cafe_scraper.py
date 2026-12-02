@@ -128,7 +128,6 @@ def make_smart_summary(title: str, full_text: str) -> str:
     if not full_text:
         return ""
 
-    # 1. URL 및 특수 기호 노이즈 정제
     no_url = re.sub(r"https?://\S+|www\.\S+", " ", full_text)
     no_jamo = re.sub(r"[ㅋㅎㅠㅜㅡ]{2,}", " ", no_url)
     clean = re.sub(r"\s+", " ", no_jamo).strip()
@@ -136,7 +135,6 @@ def make_smart_summary(title: str, full_text: str) -> str:
     if not clean or clean == title.strip() or len(clean) < 8:
         return ""
 
-    # 2. 문장 단위 분리 (줄바꿈 및 종결어미 기준)
     raw_lines = [l.strip() for l in no_jamo.splitlines() if len(l.strip()) >= 8]
     candidates = []
     for line in raw_lines:
@@ -155,7 +153,6 @@ def make_smart_summary(title: str, full_text: str) -> str:
     for idx, sent in enumerate(candidates[:10]):
         if any(np in sent for np in noise_phrases) and len(sent) < 20:
             continue
-        # 한글/영문/숫자 실질 글자 수가 6자 미만이면 제외
         meaningful_chars = re.findall(r"[가-힣a-zA-Z0-9]", sent)
         if len(meaningful_chars) < 6:
             continue
@@ -163,7 +160,6 @@ def make_smart_summary(title: str, full_text: str) -> str:
         words = set(re.findall(r"[가-힣a-zA-Z0-9]{2,}", sent.lower()))
         novel_words = words - title_words
 
-        # 가중치: 새로운 정보 단어 수 + 숫자(가격/사이즈/수치) + 질문/핵심 서술어 + 앞부분 위치
         has_number = 3 if re.search(r"\d+", sent) else 0
         has_info_cue = 2 if re.search(r"(\?|원|만원|퍼|%|사이즈|추천|후기|비교|할인|재고|링크)", sent) else 0
         pos_bonus = 2 if idx < 3 else 0
@@ -220,7 +216,7 @@ def block_heavy_resources(route):
         route.continue_()
 
 def fetch_board_list_via_api(page):
-    """게시판 웹 렌더링 없이 ArticleListV2dot1 JSON API로 최신 글 50개 메타데이터 초고속 조회"""
+    """게시판 목록 API 조회 (양쪽 JSON 구조 지원 및 빈 응답 시 폴백 유도)"""
     list_api_url = (
         f"https://apis.naver.com/cafe-web/cafe2/ArticleListV2dot1.json"
         f"?search.clubid={CAFE_ID}&search.queryType=lastArticle&search.menuid=0"
@@ -228,33 +224,50 @@ def fetch_board_list_via_api(page):
     )
     res = page.evaluate("""async (url) => {
         try {
-            const r = await fetch(url, { credentials: 'include' });
+            const r = await fetch(url, {
+                credentials: 'include',
+                headers: {
+                    'Accept': 'application/json, text/plain, */*',
+                    'X-Cafe-Product': 'pc'
+                }
+            });
             return { status: r.status, text: await r.text() };
         } catch (e) {
-            return { status: 0, text: '' };
+            return { status: 0, text: String(e) };
         }
     }""", list_api_url)
 
     status = res.get("status", 0)
     raw = res.get("text", "")
     if status != 200 or not raw:
+        print(f"   [목록 API 응답 오류] status={status}")
         return None
 
     try:
         data = json.loads(raw)
         msg = data.get("message", {})
-        if msg.get("status") != "200":
+        if str(msg.get("status")) != "200":
             err_code = str(msg.get("error", {}).get("code", ""))
+            print(f"   [목록 API 메시지 오류] code={err_code}, body={raw[:150]}")
             if err_code in ("001", "004", "401", "403") or "로그인" in raw:
                 return "SESSION_EXPIRED"
             return None
 
         article_list = msg.get("result", {}).get("articleList", [])
         parsed = []
-        for item in article_list:
-            # 공지글 제외
+        for raw_item in article_list:
+            if isinstance(raw_item, dict) and "item" in raw_item:
+                if raw_item.get("type") not in (None, "ARTICLE"):
+                    continue
+                item = raw_item["item"]
+            else:
+                item = raw_item
+
+            if not isinstance(item, dict):
+                continue
             if item.get("notice") or item.get("headName") in ("공지", "필독"):
                 continue
+
             aid = str(item.get("articleId") or "").strip()
             title = re.sub(r"\s+", " ", (item.get("subject") or "")).strip()
             if not aid or len(title) < 2:
@@ -275,8 +288,13 @@ def fetch_board_list_via_api(page):
                 "comment_cnt": comment_cnt,
                 "view_cnt": view_cnt
             })
+
+        if not parsed:
+            print(f"   [목록 API 파싱 0건] 원본 샘플: {raw[:200]}")
+            return None
         return parsed
-    except Exception:
+    except Exception as e:
+        print(f"   [목록 API 예외] {e}")
         return None
 
 def parse_article_json(raw: str, status: int):
@@ -385,7 +403,6 @@ def run():
             context.route("**/*", block_heavy_resources)
             page = context.new_page()
 
-            # 가벼운 진입점만 로드해 cafe.naver.com 오리진 쿠키 활성화 (무거운 게시판 DOM 렌더링 생략)
             page.goto(CAFE_API_ORIGIN, wait_until="commit", timeout=15000)
 
             board_items = fetch_board_list_via_api(page)
@@ -397,8 +414,8 @@ def run():
                 browser.close()
                 return
 
-            # API 호출 실패 시에만 기존 게시판 페이지 로딩 폴백 사용
-            if board_items is None:
+            # API 호출 실패 또는 0건 반환 시 게시판 페이지 로드 폴백 실행
+            if not board_items:
                 print("   [알림] 목록 API 폴백 -> 게시판 페이지 로드 진행")
                 page.goto(CAFE_BOARD_URL, wait_until="domcontentloaded", timeout=20000)
                 if "nid.naver.com" in page.url:
@@ -407,6 +424,12 @@ def run():
                     browser.close()
                     return
                 target_container = page.frame(name="cafe_main") or page
+                try:
+                    target_container.wait_for_selector("a[href*='/articles/'], a.article", timeout=6000)
+                except Exception:
+                    time.sleep(1.0)
+                    target_container = page.frame(name="cafe_main") or page
+
                 links = target_container.locator("a[href*='/articles/'], a.article").all()
                 board_items = []
                 for link in links:
@@ -414,15 +437,42 @@ def run():
                     m = re.search(r"/articles/(\d+)", href) or re.search(r"articleid=(\d+)", href)
                     if not m:
                         continue
+                    parent_tr = link.locator("xpath=ancestor::tr[1]")
+                    author = "익명"
+                    comment_cnt = 0
+                    view_cnt = 0
+                    if parent_tr.count() > 0:
+                        tr_class = parent_tr.get_attribute("class") or ""
+                        if "notice" in tr_class.lower():
+                            continue
+                        first_td = parent_tr.locator("td").first
+                        if first_td.count() > 0 and any(k in first_td.inner_text() for k in ("공지", "필독")):
+                            continue
+                        author_loc = parent_tr.locator(".td_name a, [class*='nickname'], [class*='writer'], td:nth-child(3)")
+                        if author_loc.count() > 0:
+                            raw_author = re.sub(r"\s+", " ", author_loc.first.inner_text()).strip()
+                            if raw_author and not raw_author.isdigit():
+                                author = raw_author
+                        cmt_loc = parent_tr.locator("a.cmt, [class*='comment'], [class*='cmt']")
+                        if cmt_loc.count() > 0:
+                            cmt_match = re.search(r"\d+", cmt_loc.first.inner_text())
+                            if cmt_match:
+                                comment_cnt = int(cmt_match.group())
+                        view_loc = parent_tr.locator(".td_view, [class*='view'], td:nth-child(5)")
+                        if view_loc.count() > 0:
+                            view_txt = view_loc.first.inner_text().replace(",", "").strip()
+                            if view_txt.isdigit():
+                                view_cnt = int(view_txt)
+
                     title = re.sub(r"\s+", " ", link.inner_text()).strip()
-                    if len(title) >= 2 and not title.isdigit():
+                    if len(title) >= 2 and not title.isdigit() and not any(nk in title for nk in NOTICE_KEYWORDS):
                         board_items.append({
                             "article_id": m.group(1),
                             "title": title,
-                            "author": "익명",
+                            "author": author,
                             "member_key": "",
-                            "comment_cnt": 0,
-                            "view_cnt": 0
+                            "comment_cnt": comment_cnt,
+                            "view_cnt": view_cnt
                         })
 
             targets = []
