@@ -147,8 +147,8 @@
 
     const EXPECTED_TOTAL_SEC = 20;
     const AUTO_REPEAT_GAP_MS = 25000;
-    const SLEEP_START_HOUR = 2;  // 새벽 2시(KST)부터 자동 갱신 일시 정지
-    const SLEEP_END_HOUR = 7;    // 오전 7시(KST)에 자동 갱신 재개
+    const SLEEP_START_HOUR = 2;
+    const SLEEP_END_HOUR = 7;
     let autoLoopEnabled = localStorage.getItem("dime_auto_loop") !== "false";
 
     let localBootStart = parseInt(localStorage.getItem("dime_boot_start") || "0", 10);
@@ -165,11 +165,12 @@
     let posts = [];
     let weights = {};
     let expandedIds = new Set();
+    let sessionOpenedIds = new Set(); // 이번 화면 세션에서 클릭·열람한 글은 제자리에 유지
     let votedMap = JSON.parse(localStorage.getItem("dime_voted_map") || "{}");
     let lastViewedArticleId = null;
+    let lastViewedViewportTop = null; // 클릭 순간 카드가 화면 위쪽에서 떨어져 있던 정확한 위치(px)
     let currentOrderIds = [];
 
-    // 한국 표준시(KST) 기준 새벽 취침 시간(02:00 ~ 06:59) 여부 확인
     function isNightSleepTime() {
       const kstHour = Number(new Intl.DateTimeFormat("en-US", {
         timeZone: "Asia/Seoul",
@@ -252,7 +253,6 @@
     }
 
     async function triggerScrape(isAuto = false) {
-      // 자동 갱신(isAuto=true)일 때 새벽 취침 시간이면 실행하지 않고 쿼터 절약
       if (isAuto && isNightSleepTime()) {
         updateAutoBtnUI();
         return;
@@ -414,14 +414,18 @@
       if (document.visibilityState === "visible") {
         updateProgressUI();
 
-        if (lastViewedArticleId) {
+        // 복귀 시 클릭했던 원래 화면 위치(lastViewedViewportTop)로 정확히 복원
+        if (lastViewedArticleId && lastViewedViewportTop !== null) {
           const targetCard = document.querySelector(`#feed .card[data-id="${lastViewedArticleId}"]`);
           if (targetCard) {
-            const headerH = document.getElementById("mainHeader")?.offsetHeight || 100;
-            const rect = targetCard.getBoundingClientRect();
-            window.scrollBy(0, rect.top - headerH - 12);
+            const currentTop = targetCard.getBoundingClientRect().top;
+            const diff = currentTop - lastViewedViewportTop;
+            if (Math.abs(diff) > 1) {
+              window.scrollBy(0, diff);
+            }
           }
           lastViewedArticleId = null;
+          lastViewedViewportTop = null;
         }
 
         if (autoLoopEnabled && !isNightSleepTime() && !wasRunning && (Date.now() - lastFinishedTime >= AUTO_REPEAT_GAP_MS)) {
@@ -453,8 +457,9 @@
     }
 
     async function manualRefresh() {
+      sessionOpenedIds.clear();
       await loadDataOnly(false, false);
-      triggerScrape(false); // 수동 버튼은 새벽에도 즉시 실행
+      triggerScrape(false);
     }
 
     async function init() {
@@ -463,7 +468,6 @@
       if (wasRunning) updateProgressUI();
       document.getElementById("feed").innerHTML = "로딩 중...";
       await loadDataOnly(false, false);
-      // 초기 진입 시 새벽 취침 시간이면 불필요한 워크플로우 호출 생략
       if (!isNightSleepTime()) {
         triggerScrape(true);
       }
@@ -544,13 +548,18 @@
 
     function markRead(articleId) {
       lastViewedArticleId = articleId;
+      sessionOpenedIds.add(articleId);
+
+      const cardEl = document.querySelector(`.card[data-id="${articleId}"]`);
+      if (cardEl) {
+        // 클릭하는 바로 그 순간의 화면 내 Y좌표 저장 (맨 위로 당겨 올리지 않음)
+        lastViewedViewportTop = cardEl.getBoundingClientRect().top;
+        cardEl.classList.add("read");
+      }
+
       const target = posts.find(p => p.article_id === articleId);
       if (target && !target.is_read) {
         target.is_read = true;
-        const cardEl = document.querySelector(`.card[data-id="${articleId}"]`);
-        if (cardEl) {
-          cardEl.classList.add("read");
-        }
         db.from("cafe_posts").update({ is_read: true }).eq("article_id", articleId).then();
       }
     }
@@ -586,6 +595,7 @@
       const target = posts.find(p => p.article_id === articleId);
       if (!target) return;
 
+      sessionOpenedIds.add(articleId);
       const prevVote = votedMap[articleId];
       const newVote = delta > 0 ? "like" : "dislike";
       let effectiveDelta = delta;
@@ -651,7 +661,6 @@
         .filter(([k, w]) => w !== 0 && !k.startsWith("키:"))
         .sort((a, b) => b[1] - a[1]);
 
-      // 상위 선호 키워드 TOP 5 요약 렌더링 (양수 가중치 일반 키워드 기준)
       const top5 = entries
         .filter(([k, w]) => w > 0 && !k.startsWith("작성자:"))
         .slice(0, 5);
@@ -726,7 +735,8 @@
         return { ...p, score: ev.score, reasonTags: ev.reasonTags };
       });
       list = list.filter(p => p.score > -10);
-      if (unreadOnly) list = list.filter(p => !p.is_read || expandedIds.has(p.article_id) || p.article_id === lastViewedArticleId);
+      // 이번 세션에서 클릭·열람한 글(sessionOpenedIds)은 안읽음만 모드에서도 사라지지 않고 제자리 유지
+      if (unreadOnly) list = list.filter(p => !p.is_read || expandedIds.has(p.article_id) || sessionOpenedIds.has(p.article_id));
       if (hotOnly) list = list.filter(p => (p.bonus_score || 0) > 0);
 
       if (keepOrder && currentOrderIds.length > 0) {
