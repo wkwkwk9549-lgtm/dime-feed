@@ -38,6 +38,12 @@
     .btn-block-user:hover { background: #7f1d1d; color: #fff; }
     .title { font-size: 15px; font-weight: 600; color: #fff; text-decoration: none; display: block; margin-bottom: 8px; line-height: 1.4; cursor: pointer; }
 
+    /* 추천·비추천 근거 키워드 태그 */
+    .reason-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
+    .r-tag { font-size: 10.5px; padding: 2px 6px; border-radius: 5px; font-weight: 600; cursor: pointer; }
+    .r-tag.pos { background: rgba(16, 185, 129, 0.14); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.35); }
+    .r-tag.neg { background: rgba(239, 68, 68, 0.14); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.35); }
+
     /* 한 줄 요약 및 본문·주요 댓글 펼쳐보기 */
     .summary-box { background: #111827; border-left: 3px solid #3b82f6; padding: 7px 10px; border-radius: 0 8px 8px 0; font-size: 12.5px; color: #e5e7eb; line-height: 1.45; margin-bottom: 8px; word-break: break-all; }
     .summary-badge { color: #60a5fa; font-weight: 700; margin-right: 4px; }
@@ -125,7 +131,7 @@
     const WORKFLOW_FILE = "scrape.yml";
     let GITHUB_TOKEN = localStorage.getItem("dime_gh_token") || "";
 
-    const EXPECTED_TOTAL_SEC = 20; // Promise.all 병렬 수집 반영
+    const EXPECTED_TOTAL_SEC = 20;
     const AUTO_REPEAT_GAP_MS = 25000;
     let autoLoopEnabled = localStorage.getItem("dime_auto_loop") !== "false";
 
@@ -420,23 +426,41 @@
       triggerScrape(false);
     }
 
-    function calcScore(post) {
+    // 점수 계산과 추천·비추천 근거 키워드(reasonTags) 동시 산출
+    function evaluatePost(post) {
       const mKey = post.member_key ? `키:${post.member_key}` : "";
-      if (mKey && (weights[mKey] || 0) <= -10) return weights[mKey];
+      if (mKey && (weights[mKey] || 0) <= -10) return { score: weights[mKey], reasonTags: [] };
 
       const authorKey = post.author ? `작성자:${post.author}` : "";
-      if (authorKey && (weights[authorKey] || 0) <= -10) return weights[authorKey];
+      if (authorKey && (weights[authorKey] || 0) <= -10) return { score: weights[authorKey], reasonTags: [] };
 
-      const kwScore = (post.keywords || []).reduce((sum, kw) => {
-        if (kw.startsWith("키:") || kw.startsWith("작성자:")) return sum;
-        return sum + (weights[kw] || 0);
-      }, 0);
+      let kwScore = 0;
+      const reasonTags = [];
+
+      (post.keywords || []).forEach(kw => {
+        if (kw.startsWith("키:") || kw.startsWith("작성자:")) return;
+        const w = weights[kw] || 0;
+        kwScore += w;
+        if (w !== 0) {
+          reasonTags.push({ kw, w });
+        }
+      });
 
       const authorBonus = (mKey ? (weights[mKey] || 0) : 0) + (authorKey ? (weights[authorKey] || 0) : 0);
+      if (authorBonus !== 0 && post.author && post.author !== "익명") {
+        reasonTags.push({ kw: `작성자:${post.author}`, w: authorBonus });
+      }
+
+      // 영향력이 큰 키워드 순으로 상위 3개만 표시
+      reasonTags.sort((a, b) => Math.abs(b.w) - Math.abs(a.w));
+
       const ageHours = Math.max(0, (Date.now() - new Date(post.created_at).getTime()) / 3600000);
       const timeDecay = Math.floor(ageHours / 6);
 
-      return kwScore + authorBonus + (post.bonus_score || 0) - timeDecay;
+      return {
+        score: kwScore + authorBonus + (post.bonus_score || 0) - timeDecay,
+        reasonTags: reasonTags.slice(0, 3)
+      };
     }
 
     function setSort(mode) {
@@ -468,7 +492,7 @@
       if (expandedIds.has(articleId)) {
         expandedIds.delete(articleId);
         bodyEl.classList.remove("open");
-        btnEl.innerText = "▼ 본문·댓글 펼치기";
+        btnEl.innerText = "▼ 본문·주요 댓글 펼치기";
       } else {
         expandedIds.add(articleId);
         bodyEl.classList.add("open");
@@ -554,8 +578,14 @@
       await db.from("cafe_posts").update({ is_read: true }).eq("article_id", articleId);
     }
 
-    function openKwModal() {
+    function openKwModal(prefillKw = "") {
       document.getElementById("kwModal").classList.add("open");
+      if (prefillKw) {
+        const inputEl = document.getElementById("newKwInput");
+        const weightEl = document.getElementById("newKwWeight");
+        inputEl.value = prefillKw;
+        weightEl.value = weights[prefillKw] || 0;
+      }
       renderKwList();
     }
 
@@ -632,7 +662,10 @@
     function render(preserveScroll = false, keepOrder = false) {
       const anchor = preserveScroll ? captureScrollAnchor() : null;
 
-      let list = posts.map(p => ({ ...p, score: calcScore(p) }));
+      let list = posts.map(p => {
+        const ev = evaluatePost(p);
+        return { ...p, score: ev.score, reasonTags: ev.reasonTags };
+      });
       list = list.filter(p => p.score > -10);
       if (unreadOnly) list = list.filter(p => !p.is_read || expandedIds.has(p.article_id) || p.article_id === lastViewedArticleId);
       if (hotOnly) list = list.filter(p => (p.bonus_score || 0) > 0);
@@ -671,6 +704,15 @@
         const hasComments = (p.full_content || "").includes("[💬 주요 댓글]");
         const hasFullBody = p.full_content && (hasComments || p.full_content.trim().length > (p.preview || "").length + 10);
 
+        const reasonHtml = p.reasonTags.length > 0 ? `
+          <div class="reason-tags">
+            ${p.reasonTags.map(t => {
+              const safeKw = t.kw.replace(/'/g, "\\'");
+              return `<span class="r-tag ${t.w > 0 ? 'pos' : 'neg'}" onclick="openKwModal('${safeKw}')">#${t.kw} (${t.w > 0 ? '+' + t.w : t.w})</span>`;
+            }).join('')}
+          </div>
+        ` : '';
+
         return `
         <div class="card ${p.is_read ? 'read' : ''}" data-id="${p.article_id}">
           <div class="meta">
@@ -686,6 +728,7 @@
             </div>
           </div>
           <a class="title" href="${p.url}" onclick="event.preventDefault(); openInCafeApp('${p.article_id}', '${safeUrl}')">${p.title}</a>
+          ${reasonHtml}
           ${hasSummary ? `<div class="summary-box"><span class="summary-badge">💡 요약</span>${p.preview}</div>` : ''}
           ${hasFullBody ? `
             <div id="body-${p.article_id}" class="full-body ${isExpanded ? 'open' : ''}">${formatExpandedHtml(p.full_content)}</div>
