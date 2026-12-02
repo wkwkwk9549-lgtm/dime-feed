@@ -704,16 +704,14 @@
               <span>${new Date(p.created_at).toLocaleTimeString('ko-KR', {hour: '2-digit', minute:'2-digit'})}</span>
             </div>
           </div>
-          <a class="title" href="${p.url}" target="_blank" onclick="markRead('${p.article_id}')">${p.title}</a>
+          <a class="title" href="${p.url}" onclick="event.preventDefault(); openInCafeApp('${p.article_id}', '${safeUrl}')">${p.title}</a>
           ${hasSummary ? `<div class="summary-box"><span class="summary-badge">💡 요약</span>${p.preview}</div>` : ''}
-          ${hasFullBody ? `<div id="body-${p.article_id}" class="full-body ${isExpanded ? 'open' : ''}">${p.full_content}</div>` : ''}
-          <div class="body-toolbar">
-            <div>
-              ${hasFullBody ? `
-                <button id="expand-btn-${p.article_id}" class="btn-expand" onclick="toggleExpandBody('${p.article_id}')">
-                  ${isExpanded ? '▲ 본문 접기' : '▼ 본문 전체 펼치기'}
-                </button>
-              ` : ''}
+          ${hasFullBody ? `
+            <div id="body-${p.article_id}" class="full-body ${isExpanded ? 'open' : ''}">${p.full_content}</div>
+            <button id="expand-btn-${p.article_id}" class="btn-expand" onclick="toggleExpandBody('${p.article_id}')">
+              ${isExpanded ? '▲ 본문 접기' : '▼ 본문 전체 펼치기'}
+            </button>
+          ` : ''}
             </div>
             <button class="btn-cafe-app" onclick="openInCafeApp('${p.article_id}', '${safeUrl}')">📱 카페 앱으로 열기</button>
           </div>
