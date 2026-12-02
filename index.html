@@ -17,6 +17,7 @@
     button.active { background: #2563eb; border-color: #3b82f6; color: #fff; font-weight: 600; }
     button.hot-active { background: #9a3412; border-color: #ea580c; color: #ffedd5; font-weight: 600; }
     button.auto-on { background: #065f46; border-color: #10b981; color: #ecfdf5; font-weight: 600; }
+    button.auto-sleep { background: #312e81; border-color: #6366f1; color: #e0e7ff; font-weight: 600; }
 
     /* 진행 상태 배너 */
     .scraper-banner { display: none; background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; }
@@ -64,10 +65,14 @@
 
     .modal-bg { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.75); z-index: 50; justify-content: center; align-items: center; padding: 16px; }
     .modal-bg.open { display: flex; }
-    .modal { background: #1f2937; border: 1px solid #374151; border-radius: 14px; width: 100%; max-width: 420px; max-height: 80vh; display: flex; flex-direction: column; padding: 16px; }
-    .modal-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+    .modal { background: #1f2937; border: 1px solid #374151; border-radius: 14px; width: 100%; max-width: 420px; max-height: 82vh; display: flex; flex-direction: column; padding: 16px; }
+    .modal-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
     .modal-header h2 { font-size: 16px; color: #fff; }
-    .kw-form { display: flex; gap: 6px; margin-bottom: 12px; }
+    .top-kw-box { background: #111827; border: 1px solid #1e3a8a; border-radius: 8px; padding: 8px 10px; margin-bottom: 10px; }
+    .top-kw-title { font-size: 11px; color: #93c5fd; font-weight: 700; margin-bottom: 5px; }
+    .top-kw-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+    .top-chip { background: #1e293b; border: 1px solid #3b82f6; color: #bfdbfe; font-size: 11px; padding: 2px 7px; border-radius: 999px; font-weight: 600; cursor: pointer; }
+    .kw-form { display: flex; gap: 6px; margin-bottom: 10px; }
     .kw-form input { background: #111827; border: 1px solid #374151; color: #fff; padding: 8px; border-radius: 8px; font-size: 13px; }
     .kw-form input[type="text"] { flex: 1; }
     .kw-form input[type="number"] { width: 70px; text-align: center; }
@@ -113,6 +118,10 @@
         <h2>키워드·차단 이용자 관리</h2>
         <button onclick="closeKwModal()">닫기</button>
       </div>
+      <div id="topKwSection" class="top-kw-box" style="display:none;">
+        <div class="top-kw-title">🏆 상위 선호 키워드 TOP 5</div>
+        <div id="topKwChips" class="top-kw-chips"></div>
+      </div>
       <div class="kw-form">
         <input type="text" id="newKwInput" placeholder="단어 또는 작성자:닉네임" />
         <input type="number" id="newKwWeight" value="-100" />
@@ -138,6 +147,8 @@
 
     const EXPECTED_TOTAL_SEC = 20;
     const AUTO_REPEAT_GAP_MS = 25000;
+    const SLEEP_START_HOUR = 2;  // 새벽 2시(KST)부터 자동 갱신 일시 정지
+    const SLEEP_END_HOUR = 7;    // 오전 7시(KST)에 자동 갱신 재개
     let autoLoopEnabled = localStorage.getItem("dime_auto_loop") !== "false";
 
     let localBootStart = parseInt(localStorage.getItem("dime_boot_start") || "0", 10);
@@ -157,6 +168,16 @@
     let votedMap = JSON.parse(localStorage.getItem("dime_voted_map") || "{}");
     let lastViewedArticleId = null;
     let currentOrderIds = [];
+
+    // 한국 표준시(KST) 기준 새벽 취침 시간(02:00 ~ 06:59) 여부 확인
+    function isNightSleepTime() {
+      const kstHour = Number(new Intl.DateTimeFormat("en-US", {
+        timeZone: "Asia/Seoul",
+        hour: "numeric",
+        hour12: false
+      }).format(new Date())) % 24;
+      return kstHour >= SLEEP_START_HOUR && kstHour < SLEEP_END_HOUR;
+    }
 
     function openInCafeApp(articleId, fallbackUrl) {
       markRead(articleId);
@@ -202,12 +223,15 @@
     function updateAutoBtnUI() {
       const btn = document.getElementById("autoLoopBtn");
       if (!btn) return;
-      if (autoLoopEnabled) {
+      btn.classList.remove("auto-on", "auto-sleep");
+      if (!autoLoopEnabled) {
+        btn.innerText = "⏸ 자동갱신 OFF";
+      } else if (isNightSleepTime()) {
+        btn.classList.add("auto-sleep");
+        btn.innerText = "🌙 새벽 절전 (02~07시)";
+      } else {
         btn.classList.add("auto-on");
         btn.innerText = "🔄 자동갱신 ON";
-      } else {
-        btn.classList.remove("auto-on");
-        btn.innerText = "⏸ 자동갱신 OFF";
       }
     }
 
@@ -215,7 +239,9 @@
       autoLoopEnabled = !autoLoopEnabled;
       localStorage.setItem("dime_auto_loop", String(autoLoopEnabled));
       updateAutoBtnUI();
-      if (autoLoopEnabled && !wasRunning) triggerScrape(true);
+      if (autoLoopEnabled && !wasRunning && !isNightSleepTime()) {
+        triggerScrape(true);
+      }
     }
 
     function formatSec(sec) {
@@ -226,6 +252,12 @@
     }
 
     async function triggerScrape(isAuto = false) {
+      // 자동 갱신(isAuto=true)일 때 새벽 취침 시간이면 실행하지 않고 쿼터 절약
+      if (isAuto && isNightSleepTime()) {
+        updateAutoBtnUI();
+        return;
+      }
+
       const now = Date.now();
       if (localBootStart > 0 && (now - localBootStart < (EXPECTED_TOTAL_SEC + 20) * 1000)) {
         wasRunning = true;
@@ -287,6 +319,7 @@
     }
 
     async function updateProgressUI(customBootMsg = "") {
+      updateAutoBtnUI();
       const now = Date.now();
       const banner = document.getElementById("scraperBanner");
       const stepEl = document.getElementById("scraperStep");
@@ -337,7 +370,9 @@
         stepEl.innerText = latestStatus.step_message && latestStatus.step_message.includes("만료")
           ? latestStatus.step_message
           : "✅ 새 글 반영 완료!";
-        timerEl.innerText = autoLoopEnabled ? "25초 후 다음 갱신" : "업데이트됨";
+        timerEl.innerText = !autoLoopEnabled
+          ? "업데이트됨"
+          : (isNightSleepTime() ? "새벽 절전 모드" : "25초 후 다음 갱신");
         fillEl.style.width = "100%";
 
         refreshBtn.disabled = false;
@@ -356,7 +391,7 @@
           refreshBtn.disabled = false;
           refreshBtn.innerText = "새로고침";
         }
-        if (autoLoopEnabled && document.visibilityState === "visible") {
+        if (autoLoopEnabled && !isNightSleepTime() && document.visibilityState === "visible") {
           if (lastFinishedTime > 0 && (now - lastFinishedTime >= AUTO_REPEAT_GAP_MS)) {
             triggerScrape(true);
           }
@@ -389,7 +424,7 @@
           lastViewedArticleId = null;
         }
 
-        if (autoLoopEnabled && !wasRunning && (Date.now() - lastFinishedTime >= AUTO_REPEAT_GAP_MS)) {
+        if (autoLoopEnabled && !isNightSleepTime() && !wasRunning && (Date.now() - lastFinishedTime >= AUTO_REPEAT_GAP_MS)) {
           triggerScrape(true);
         }
       }
@@ -419,7 +454,7 @@
 
     async function manualRefresh() {
       await loadDataOnly(false, false);
-      triggerScrape(false);
+      triggerScrape(false); // 수동 버튼은 새벽에도 즉시 실행
     }
 
     async function init() {
@@ -428,7 +463,10 @@
       if (wasRunning) updateProgressUI();
       document.getElementById("feed").innerHTML = "로딩 중...";
       await loadDataOnly(false, false);
-      triggerScrape(false);
+      // 초기 진입 시 새벽 취침 시간이면 불필요한 워크플로우 호출 생략
+      if (!isNightSleepTime()) {
+        triggerScrape(true);
+      }
     }
 
     function evaluatePost(post) {
@@ -500,7 +538,7 @@
         expandedIds.add(articleId);
         bodyEl.classList.add("open");
         btnEl.innerText = "▲ 접기";
-        await markRead(articleId);
+        markRead(articleId);
       }
     }
 
@@ -513,7 +551,6 @@
         if (cardEl) {
           cardEl.classList.add("read");
         }
-        // 화면 전환을 즉시 끝낸 뒤 DB 업데이트는 백그라운드 처리
         db.from("cafe_posts").update({ is_read: true }).eq("article_id", articleId).then();
       }
     }
@@ -613,6 +650,24 @@
       const entries = Object.entries(weights)
         .filter(([k, w]) => w !== 0 && !k.startsWith("키:"))
         .sort((a, b) => b[1] - a[1]);
+
+      // 상위 선호 키워드 TOP 5 요약 렌더링 (양수 가중치 일반 키워드 기준)
+      const top5 = entries
+        .filter(([k, w]) => w > 0 && !k.startsWith("작성자:"))
+        .slice(0, 5);
+      const topSecEl = document.getElementById("topKwSection");
+      const topChipsEl = document.getElementById("topKwChips");
+
+      if (top5.length > 0) {
+        topSecEl.style.display = "block";
+        topChipsEl.innerHTML = top5.map(([k, w], i) => {
+          const safeK = k.replace(/'/g, "\\'");
+          return `<span class="top-chip" onclick="openKwModal('${safeK}')">${i + 1}위 #${k} (+${w})</span>`;
+        }).join('');
+      } else {
+        topSecEl.style.display = "none";
+      }
+
       const listEl = document.getElementById("kwList");
       if (entries.length === 0) {
         listEl.innerHTML = "<p style='color:#9ca3af; font-size:12px; text-align:center; padding:20px;'>등록된 가중치·차단 목록이 없습니다.</p>";
