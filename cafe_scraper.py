@@ -10,6 +10,7 @@ from supabase import create_client, Client
 
 # ================= [사용자 설정 영역] =================
 CAFE_ID = "11262350"
+CAFE_API_ORIGIN = "https://cafe.naver.com/ca-fe"
 CAFE_BOARD_URL = f"https://cafe.naver.com/f-e/cafes/{CAFE_ID}/menus/0?viewType=L&pageSize=50"
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "https://kfmqoicilcunpahxgyek.supabase.co")
 SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtmbXFvaWNpbGN1bnBhaHhneWVrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU2ODY0NDcsImV4cCI6MjExMTI2MjQ0N30.s-amBbpBGMSVTMtaiQGVVwVBd8oxXGPGLfLgKwGFhB8")
@@ -123,29 +124,57 @@ def extract_keywords(title, content, author="", member_key="", top_n=8):
     return tags + top_words
 
 def make_smart_summary(title: str, full_text: str) -> str:
-    clean = re.sub(r"\s+", " ", full_text).strip()
-    if not clean or clean == title.strip():
+    """URL·자음남발·단답형 잡음을 제거하고 핵심 정보가 담긴 문장을 선별"""
+    if not full_text:
         return ""
 
-    sentences = [s.strip() for s in re.split(r"(?<=[.?!다요죠])\s+", clean) if len(s.strip()) >= 8]
-    if not sentences:
+    # 1. URL 및 특수 기호 노이즈 정제
+    no_url = re.sub(r"https?://\S+|www\.\S+", " ", full_text)
+    no_jamo = re.sub(r"[ㅋㅎㅠㅜㅡ]{2,}", " ", no_url)
+    clean = re.sub(r"\s+", " ", no_jamo).strip()
+
+    if not clean or clean == title.strip() or len(clean) < 8:
+        return ""
+
+    # 2. 문장 단위 분리 (줄바꿈 및 종결어미 기준)
+    raw_lines = [l.strip() for l in no_jamo.splitlines() if len(l.strip()) >= 8]
+    candidates = []
+    for line in raw_lines:
+        parts = [s.strip() for s in re.split(r"(?<=[.?!다요죠])\s+", line) if len(s.strip()) >= 8]
+        candidates.extend(parts if parts else [line])
+
+    if not candidates:
         return clean[:120] + ("..." if len(clean) > 120 else "")
 
     title_words = set(re.findall(r"[가-힣a-zA-Z0-9]{2,}", title.lower()))
-    best_sent = sentences[0]
-    best_score = -1
+    best_sent = ""
+    best_score = -999
 
-    for idx, sent in enumerate(sentences[:8]):
-        if any(greet in sent for greet in ("안녕하세요", "반갑습니다", "질문드립니다", "여쭤봅니다")):
+    noise_phrases = ("안녕하세요", "반갑습니다", "질문드립니다", "여쭤봅니다", "사진첨부", "이미지", "첨부파일")
+
+    for idx, sent in enumerate(candidates[:10]):
+        if any(np in sent for np in noise_phrases) and len(sent) < 20:
             continue
+        # 한글/영문/숫자 실질 글자 수가 6자 미만이면 제외
+        meaningful_chars = re.findall(r"[가-힣a-zA-Z0-9]", sent)
+        if len(meaningful_chars) < 6:
+            continue
+
         words = set(re.findall(r"[가-힣a-zA-Z0-9]{2,}", sent.lower()))
         novel_words = words - title_words
-        has_number = 2 if re.search(r"\d+", sent) else 0
+
+        # 가중치: 새로운 정보 단어 수 + 숫자(가격/사이즈/수치) + 질문/핵심 서술어 + 앞부분 위치
+        has_number = 3 if re.search(r"\d+", sent) else 0
+        has_info_cue = 2 if re.search(r"(\?|원|만원|퍼|%|사이즈|추천|후기|비교|할인|재고|링크)", sent) else 0
         pos_bonus = 2 if idx < 3 else 0
-        score = len(novel_words) + has_number + pos_bonus
+        score = len(novel_words) + has_number + has_info_cue + pos_bonus
+
         if score > best_score:
             best_score = score
             best_sent = sent
+
+    if not best_sent:
+        best_sent = clean
 
     if len(best_sent) > 130:
         best_sent = best_sent[:130] + "..."
@@ -190,6 +219,66 @@ def block_heavy_resources(route):
     else:
         route.continue_()
 
+def fetch_board_list_via_api(page):
+    """게시판 웹 렌더링 없이 ArticleListV2dot1 JSON API로 최신 글 50개 메타데이터 초고속 조회"""
+    list_api_url = (
+        f"https://apis.naver.com/cafe-web/cafe2/ArticleListV2dot1.json"
+        f"?search.clubid={CAFE_ID}&search.queryType=lastArticle&search.menuid=0"
+        f"&search.page=1&search.perPage=50&ad=false"
+    )
+    res = page.evaluate("""async (url) => {
+        try {
+            const r = await fetch(url, { credentials: 'include' });
+            return { status: r.status, text: await r.text() };
+        } catch (e) {
+            return { status: 0, text: '' };
+        }
+    }""", list_api_url)
+
+    status = res.get("status", 0)
+    raw = res.get("text", "")
+    if status != 200 or not raw:
+        return None
+
+    try:
+        data = json.loads(raw)
+        msg = data.get("message", {})
+        if msg.get("status") != "200":
+            err_code = str(msg.get("error", {}).get("code", ""))
+            if err_code in ("001", "004", "401", "403") or "로그인" in raw:
+                return "SESSION_EXPIRED"
+            return None
+
+        article_list = msg.get("result", {}).get("articleList", [])
+        parsed = []
+        for item in article_list:
+            # 공지글 제외
+            if item.get("notice") or item.get("headName") in ("공지", "필독"):
+                continue
+            aid = str(item.get("articleId") or "").strip()
+            title = re.sub(r"\s+", " ", (item.get("subject") or "")).strip()
+            if not aid or len(title) < 2:
+                continue
+            if any(nk in title for nk in NOTICE_KEYWORDS):
+                continue
+
+            author = (item.get("writerNickname") or "익명").strip()
+            member_key = (item.get("writerMemberKey") or item.get("writerId") or "").strip()
+            comment_cnt = int(item.get("commentCount") or 0)
+            view_cnt = int(item.get("readCount") or 0)
+
+            parsed.append({
+                "article_id": aid,
+                "title": title,
+                "author": author,
+                "member_key": member_key,
+                "comment_cnt": comment_cnt,
+                "view_cnt": view_cnt
+            })
+        return parsed
+    except Exception:
+        return None
+
 def parse_article_json(raw: str, status: int):
     """단일 게시글 JSON 응답에서 본문·작성자·memberKey·주요 댓글(작성자/베스트) 추출"""
     if status == 404 or "삭제되었거나" in raw or "존재하지 않는" in raw:
@@ -212,7 +301,6 @@ def parse_article_json(raw: str, status: int):
         lines = [re.sub(r"[ \t]+", " ", line).strip() for line in text_content.splitlines()]
         clean_full = "\n".join([l for l in lines if l])
 
-        # 주요 댓글 추출 (작성자 본인 댓글 + 추천/공감 높은 베스트 댓글 상위 3개)
         comments_obj = result.get("comments", {})
         comment_items = comments_obj.get("items", []) if isinstance(comments_obj, dict) else []
         scored_comments = []
@@ -290,94 +378,76 @@ def run():
 
     try:
         with sync_playwright() as p:
-            update_status("running", "2/4. 카페 게시판 접속 중...", 40)
-            print("2. 브라우저 실행 및 카페 접속 중...")
+            update_status("running", "2/4. 카페 API 세션 연결 중...", 40)
+            print("2. 브라우저 세션 로드 및 게시판 API 직접 호출 중...")
             browser = p.chromium.launch(headless=True)
             context = browser.new_context(storage_state=storage)
             context.route("**/*", block_heavy_resources)
             page = context.new_page()
 
-            page.goto(CAFE_BOARD_URL, wait_until="domcontentloaded", timeout=20000)
+            # 가벼운 진입점만 로드해 cafe.naver.com 오리진 쿠키 활성화 (무거운 게시판 DOM 렌더링 생략)
+            page.goto(CAFE_API_ORIGIN, wait_until="commit", timeout=15000)
 
-            if "nid.naver.com" in page.url:
+            board_items = fetch_board_list_via_api(page)
+
+            if board_items == "SESSION_EXPIRED" or "nid.naver.com" in page.url:
                 print("[경고] 네이버 로그인 세션 만료! save_login.py로 세션을 갱신해 주세요.")
                 is_session_expired = True
                 notify_session_expired()
                 browser.close()
                 return
 
-            target_container = page.frame(name="cafe_main") or page
-            try:
-                target_container.wait_for_selector("a[href*='/articles/'], a.article", timeout=6000)
-            except Exception:
-                time.sleep(1.0)
+            # API 호출 실패 시에만 기존 게시판 페이지 로딩 폴백 사용
+            if board_items is None:
+                print("   [알림] 목록 API 폴백 -> 게시판 페이지 로드 진행")
+                page.goto(CAFE_BOARD_URL, wait_until="domcontentloaded", timeout=20000)
+                if "nid.naver.com" in page.url:
+                    is_session_expired = True
+                    notify_session_expired()
+                    browser.close()
+                    return
                 target_container = page.frame(name="cafe_main") or page
-
-            links = target_container.locator("a[href*='/articles/'], a.article").all()
+                links = target_container.locator("a[href*='/articles/'], a.article").all()
+                board_items = []
+                for link in links:
+                    href = link.get_attribute("href") or ""
+                    m = re.search(r"/articles/(\d+)", href) or re.search(r"articleid=(\d+)", href)
+                    if not m:
+                        continue
+                    title = re.sub(r"\s+", " ", link.inner_text()).strip()
+                    if len(title) >= 2 and not title.isdigit():
+                        board_items.append({
+                            "article_id": m.group(1),
+                            "title": title,
+                            "author": "익명",
+                            "member_key": "",
+                            "comment_cnt": 0,
+                            "view_cnt": 0
+                        })
 
             targets = []
-            hot_refresh_targets = []  # 기존 글 중 화제점수가 상승해 댓글·본문 갱신이 필요한 글
+            hot_refresh_targets = []
             temp_seen = set()
             current_board_ids = set()
 
-            for link in links:
-                href = link.get_attribute("href")
-                if not href:
-                    continue
-
-                m = re.search(r"/articles/(\d+)", href) or re.search(r"articleid=(\d+)", href)
-                if not m:
-                    continue
-                article_id = m.group(1)
+            for item in board_items:
+                article_id = item["article_id"]
+                title = item["title"]
+                author = item["author"]
                 current_board_ids.add(article_id)
 
-                parent_tr = link.locator("xpath=ancestor::tr[1]")
-                author = "익명"
-                comment_cnt = 0
-                view_cnt = 0
-
-                if parent_tr.count() > 0:
-                    tr_class = parent_tr.get_attribute("class") or ""
-                    if "notice" in tr_class.lower():
-                        continue
-                    first_td = parent_tr.locator("td").first
-                    if first_td.count() > 0 and any(k in first_td.inner_text() for k in ("공지", "필독")):
-                        continue
-
-                    author_loc = parent_tr.locator(".td_name a, [class*='nickname'], [class*='writer'], td:nth-child(3)")
-                    if author_loc.count() > 0:
-                        raw_author = re.sub(r"\s+", " ", author_loc.first.inner_text()).strip()
-                        if raw_author and not raw_author.isdigit():
-                            author = raw_author
-
-                    cmt_loc = parent_tr.locator("a.cmt, [class*='comment'], [class*='cmt']")
-                    if cmt_loc.count() > 0:
-                        cmt_match = re.search(r"\d+", cmt_loc.first.inner_text())
-                        if cmt_match:
-                            comment_cnt = int(cmt_match.group())
-
-                    view_loc = parent_tr.locator(".td_view, [class*='view'], td:nth-child(5)")
-                    if view_loc.count() > 0:
-                        view_txt = view_loc.first.inner_text().replace(",", "").strip()
-                        if view_txt.isdigit():
-                            view_cnt = int(view_txt)
-
-                title = re.sub(r"\s+", " ", link.inner_text()).strip()
-                if len(title) < 2 or title.isdigit() or article_id in temp_seen:
+                if article_id in temp_seen:
                     continue
-                if any(nk in title for nk in NOTICE_KEYWORDS):
-                    continue
-
                 temp_seen.add(article_id)
-                bonus_score = calc_hot_bonus(comment_cnt, view_cnt)
+
+                bonus_score = calc_hot_bonus(item["comment_cnt"], item["view_cnt"])
 
                 if article_id not in seen_map:
                     clean_url = f"https://cafe.naver.com/f-e/cafes/{CAFE_ID}/articles/{article_id}"
-                    targets.append((article_id, title, author, bonus_score, clean_url))
+                    targets.append((article_id, title, author, item["member_key"], bonus_score, clean_url))
                 else:
                     old_bonus = seen_map[article_id].get("bonus_score") or 0
                     if bonus_score > old_bonus:
-                        # 기존 글의 화제 점수가 상승했으면 최신 댓글·본문도 함께 업데이트 대상에 추가
                         hot_refresh_targets.append((article_id, title, author, bonus_score))
                     elif bonus_score > 0 and bonus_score != old_bonus:
                         supabase.table("cafe_posts").update({"bonus_score": bonus_score}).eq("article_id", article_id).execute()
@@ -396,18 +466,19 @@ def run():
 
             rows_to_upsert = []
 
-            for idx, (article_id, title, author, bonus_score, full_url) in enumerate(ordered_targets, 1):
+            for idx, (article_id, title, author, list_mkey, bonus_score, full_url) in enumerate(ordered_targets, 1):
                 api_res = api_results.get(article_id)
-                member_key = ""
+                member_key = list_mkey
                 comments_text = ""
 
                 if api_res is not None:
                     if api_res["deleted"]:
-                        penalize_deleted_author(author)
+                        penalize_deleted_author(author, member_key)
                         continue
                     full_content = api_res["content"]
                     comments_text = api_res["comments_text"]
-                    member_key = api_res["member_key"]
+                    if api_res["member_key"]:
+                        member_key = api_res["member_key"]
                     if api_res["author"]:
                         author = api_res["author"]
                 else:
@@ -442,7 +513,6 @@ def run():
                 supabase.table("cafe_posts").upsert(rows_to_upsert).execute()
                 print(f"   -> 신규 {len(rows_to_upsert)}개 DB 일괄 저장 완료!")
 
-            # 화제성 상승 기존 글의 댓글·요약·화제점수 실시간 갱신
             for aid, h_title, h_author, new_bonus in hot_refresh_targets:
                 api_res = api_results.get(aid)
                 if not api_res or api_res.get("deleted"):
