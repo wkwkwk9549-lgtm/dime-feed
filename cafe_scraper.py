@@ -15,7 +15,6 @@ SUPABASE_URL = os.environ.get("SUPABASE_URL", "https://kfmqoicilcunpahxgyek.supa
 SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtmbXFvaWNpbGN1bnBhaHhneWVrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU2ODY0NDcsImV4cCI6MjExMTI2MjQ0N30.s-amBbpBGMSVTMtaiQGVVwVBd8oxXGPGLfLgKwGFhB8")
 AUTH_FILE = "naver_auth.json"
 
-# 텔레그램 즉시 알림 설정 (총점이 이 점수 이상일 때만 알림 발송)
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
 TELEGRAM_ALERT_SCORE = 7
@@ -24,19 +23,9 @@ TELEGRAM_ALERT_SCORE = 7
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 status_table_available = True
 
-def send_telegram_alert(title: str, author: str, score: int, summary: str, url: str):
+def send_telegram_raw(text: str):
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
         return
-    lines = [
-        f"🔥 <b>[디메 맞춤 추천 · {score}점]</b>",
-        f"<b>{title}</b>",
-        f"👤 {author}"
-    ]
-    if summary:
-        lines.append(f"💡 {summary}")
-    lines.append(url)
-    text = "\n".join(lines)
-
     api_url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
     payload = json.dumps({
         "chat_id": TELEGRAM_CHAT_ID,
@@ -48,9 +37,39 @@ def send_telegram_alert(title: str, author: str, score: int, summary: str, url: 
     try:
         req = urllib.request.Request(api_url, data=payload, headers={"Content-Type": "application/json"})
         urllib.request.urlopen(req, timeout=5)
-        print(f"   [텔레그램 알림 발송] ({score}점) {title}")
     except Exception as e:
         print(f"   [텔레그램 발송 실패] {e}")
+
+def send_telegram_alert(title: str, author: str, score: int, summary: str, url: str):
+    lines = [
+        f"🔥 <b>[디메 맞춤 추천 · {score}점]</b>",
+        f"<b>{title}</b>",
+        f"👤 {author}"
+    ]
+    if summary:
+        lines.append(f"💡 {summary}")
+    lines.append(url)
+    send_telegram_raw("\n".join(lines))
+    print(f"   [텔레그램 알림 발송] ({score}점) {title}")
+
+def notify_session_expired():
+    """세션 만료 시 1회만 텔레그램 경고 발송 (매 실행마다 중복 도배 방지)"""
+    already_notified = False
+    try:
+        st = supabase.table("scraper_status").select("step_message").eq("id", 1).single().execute()
+        if st.data and "세션 만료" in (st.data.get("step_message") or ""):
+            already_notified = True
+    except Exception:
+        pass
+
+    if not already_notified:
+        msg = (
+            "⚠️ <b>[디메 피드 경고] 네이버 로그인 세션 만료</b>\n"
+            "쿠키가 만료되어 새 글을 수집하지 못하고 있습니다.\n"
+            "PC에서 <code>save_login.py</code> 실행 후 GitHub Secret(<code>NAVER_AUTH_JSON</code>)을 갱신해 주세요."
+        )
+        send_telegram_raw(msg)
+        print("   [텔레그램 경고 발송] 네이버 로그인 세션 만료 알림 전송 완료")
 
 def update_status(status: str, message: str, progress: int, reset_start: bool = False):
     global status_table_available
@@ -171,30 +190,19 @@ def block_heavy_resources(route):
     else:
         route.continue_()
 
-def fetch_article_via_api(page, article_id):
-    api_url = f"https://apis.naver.com/cafe-web/cafe-articleapi/v2.1/cafes/{CAFE_ID}/articles/{article_id}?useCafeId=true"
+def parse_article_json(raw: str, status: int):
+    """단일 게시글 JSON 응답에서 본문·작성자·memberKey·주요 댓글(작성자/베스트) 추출"""
+    if status == 404 or "삭제되었거나" in raw or "존재하지 않는" in raw:
+        return {"deleted": True, "content": "", "comments_text": "", "author": "", "member_key": ""}
+    if status != 200 or not raw:
+        return None
+
     try:
-        res = page.evaluate("""async (url) => {
-            try {
-                const r = await fetch(url, { credentials: 'include' });
-                return { status: r.status, text: await r.text() };
-            } catch (e) {
-                return { status: 0, text: '' };
-            }
-        }""", api_url)
-
-        status = res.get("status", 0)
-        raw = res.get("text", "")
-        if status == 404 or "삭제되었거나" in raw or "존재하지 않는" in raw:
-            return {"deleted": True, "content": "", "author": "", "member_key": ""}
-        if status != 200 or not raw:
-            return None
-
         data = json.loads(raw)
         result = data.get("result", {})
         article = result.get("article", {})
         writer = article.get("writer", {})
-        nick = writer.get("nick", "").strip()
+        nick = (writer.get("nick") or "").strip()
         member_key = (writer.get("memberKey") or writer.get("id") or "").strip()
 
         html_content = article.get("contentHtml", "") or ""
@@ -204,9 +212,67 @@ def fetch_article_via_api(page, article_id):
         lines = [re.sub(r"[ \t]+", " ", line).strip() for line in text_content.splitlines()]
         clean_full = "\n".join([l for l in lines if l])
 
-        return {"deleted": False, "content": clean_full, "author": nick, "member_key": member_key}
+        # 주요 댓글 추출 (작성자 본인 댓글 + 추천/공감 높은 베스트 댓글 상위 3개)
+        comments_obj = result.get("comments", {})
+        comment_items = comments_obj.get("items", []) if isinstance(comments_obj, dict) else []
+        scored_comments = []
+
+        for idx, c in enumerate(comment_items):
+            if c.get("isDeleted") or c.get("deleted"):
+                continue
+            c_body = re.sub(r"\s+", " ", (c.get("content") or "")).strip()
+            if len(c_body) < 2:
+                continue
+            c_writer = c.get("writer", {})
+            c_nick = (c_writer.get("nick") or "익명").strip()
+            c_mkey = (c_writer.get("memberKey") or c_writer.get("id") or "").strip()
+            is_author_reply = bool(c.get("isArticleWriter")) or (member_key and c_mkey == member_key) or (nick and c_nick == nick)
+            sympathy = int(c.get("sympathyCount") or c.get("likeCount") or 0)
+
+            # 작성자 댓글 우선(+100), 그다음 공감수 순 정렬
+            priority = (100 if is_author_reply else 0) + sympathy
+            prefix = "✍️글쓴이" if is_author_reply else (f"👍{sympathy}" if sympathy > 0 else "💬")
+            if len(c_body) > 90:
+                c_body = c_body[:90] + "..."
+            scored_comments.append((priority, -idx, f"• [{prefix}] {c_nick}: {c_body}"))
+
+        scored_comments.sort(reverse=True)
+        top_comments = [line for _, _, line in scored_comments[:3]]
+        comments_text = "\n".join(top_comments)
+
+        return {
+            "deleted": False,
+            "content": clean_full,
+            "comments_text": comments_text,
+            "author": nick,
+            "member_key": member_key
+        }
     except Exception:
         return None
+
+def fetch_articles_batch_via_api(page, article_ids, batch_size=7):
+    """Promise.all을 이용해 게시글 목록을 batch_size개씩 병렬로 초고속 수집"""
+    results = {}
+    for i in range(0, len(article_ids), batch_size):
+        chunk = article_ids[i:i + batch_size]
+        urls = [
+            f"https://apis.naver.com/cafe-web/cafe-articleapi/v2.1/cafes/{CAFE_ID}/articles/{aid}?useCafeId=true"
+            for aid in chunk
+        ]
+        raw_list = page.evaluate("""async (urlList) => {
+            return await Promise.all(urlList.map(async (u) => {
+                try {
+                    const r = await fetch(u, { credentials: 'include' });
+                    return { status: r.status, text: await r.text() };
+                } catch (e) {
+                    return { status: 0, text: '' };
+                }
+            }));
+        }""", urls)
+
+        for aid, item in zip(chunk, raw_list):
+            results[aid] = parse_article_json(item.get("text", ""), item.get("status", 0))
+    return results
 
 def run():
     storage = get_storage_state()
@@ -214,6 +280,7 @@ def run():
         print(f"[오류] {AUTH_FILE} 또는 NAVER_AUTH_JSON 설정이 없습니다.")
         return
 
+    is_session_expired = False
     update_status("running", "1/4. 기존 글 및 가중치 조회 중...", 25, reset_start=True)
     print("1. Supabase 기존 글 및 가중치 조회 중...")
     res = supabase.table("cafe_posts").select("article_id, author, member_key, is_read").order("created_at", desc=True).limit(300).execute()
@@ -235,8 +302,9 @@ def run():
 
             if "nid.naver.com" in page.url:
                 print("[경고] 네이버 로그인 세션 만료! save_login.py로 세션을 갱신해 주세요.")
+                is_session_expired = True
+                notify_session_expired()
                 browser.close()
-                update_status("idle", "로그인 세션 만료", 100)
                 return
 
             target_container = page.frame(name="cafe_main") or page
@@ -313,20 +381,27 @@ def run():
                     break
 
             total_new = len(targets)
-            print(f"3. 수집 대상 새 글: {total_new}개")
-            update_status("running", f"3/4. 새 글 {total_new}개 고속 수집 중...", 55)
+            print(f"3. 수집 대상 새 글: {total_new}개 (Promise.all 병렬 수집 시작)")
+            update_status("running", f"3/4. 새 글 {total_new}개 병렬 수집 중...", 60)
+
+            # Promise.all로 35개 게시글을 한 번에 병렬 조회
+            ordered_targets = list(reversed(targets))
+            target_ids = [t[0] for t in ordered_targets]
+            api_results = fetch_articles_batch_via_api(page, target_ids, batch_size=7) if target_ids else {}
 
             rows_to_upsert = []
 
-            for idx, (article_id, title, author, bonus_score, full_url) in enumerate(reversed(targets), 1):
-                api_res = fetch_article_via_api(page, article_id)
+            for idx, (article_id, title, author, bonus_score, full_url) in enumerate(ordered_targets, 1):
+                api_res = api_results.get(article_id)
                 member_key = ""
+                comments_text = ""
 
                 if api_res is not None:
                     if api_res["deleted"]:
                         penalize_deleted_author(author)
                         continue
                     full_content = api_res["content"]
+                    comments_text = api_res["comments_text"]
                     member_key = api_res["member_key"]
                     if api_res["author"]:
                         author = api_res["author"]
@@ -334,9 +409,14 @@ def run():
                     full_content = ""
 
                 one_line_summary = make_smart_summary(title, full_content)
-                keywords = extract_keywords(title, full_content, author, member_key)
+                keywords = extract_keywords(title, f"{full_content} {comments_text}", author, member_key)
 
-                # 총점 계산 후 기준 점수 이상이면 텔레그램 즉시 알림 발송
+                # 본문 하단에 주요 댓글(작성자/베스트 댓글) 결합
+                combined_body = full_content[:1600]
+                if comments_text:
+                    sep = "\n\n" if combined_body else ""
+                    combined_body = f"{combined_body}{sep}[💬 주요 댓글]\n{comments_text}"
+
                 total_score = sum(weight_map.get(k, 0) for k in keywords) + bonus_score
                 if total_score >= TELEGRAM_ALERT_SCORE:
                     send_telegram_alert(title, author, total_score, one_line_summary, full_url)
@@ -347,7 +427,7 @@ def run():
                     "author": author,
                     "member_key": member_key,
                     "preview": one_line_summary,
-                    "full_content": full_content[:2000],
+                    "full_content": combined_body[:2000],
                     "url": full_url,
                     "keywords": keywords,
                     "bonus_score": bonus_score
@@ -363,13 +443,15 @@ def run():
                 (aid, info["author"], info.get("member_key", "")) for aid, info in list(seen_map.items())[:10]
                 if not info.get("is_read") and aid not in current_board_ids and info.get("author") != "익명"
             ]
-            for aid, old_author, old_mkey in recent_unread[:2]:
-                chk = fetch_article_via_api(page, aid)
-                if chk and chk["deleted"]:
-                    penalize_deleted_author(old_author, old_mkey)
-                    supabase.table("cafe_posts").update({"is_read": True}).eq("article_id", aid).execute()
+            if recent_unread:
+                chk_ids = [item[0] for item in recent_unread[:3]]
+                chk_map = fetch_articles_batch_via_api(page, chk_ids, batch_size=3)
+                for aid, old_author, old_mkey in recent_unread[:3]:
+                    chk = chk_map.get(aid)
+                    if chk and chk["deleted"]:
+                        penalize_deleted_author(old_author, old_mkey)
+                        supabase.table("cafe_posts").update({"is_read": True}).eq("article_id", aid).execute()
 
-            # 3일 지난 글 읽음 처리 + # 1일(24시간) 지난 글 DB 영구 삭제
             cutoff_read = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
             supabase.table("cafe_posts").update({"is_read": True}).lt("created_at", cutoff_read).eq("is_read", False).execute()
 
@@ -378,7 +460,10 @@ def run():
             browser.close()
         print("4. 모든 작업 종료!")
     finally:
-        update_status("idle", "수집 완료", 100)
+        if is_session_expired:
+            update_status("idle", "⚠️ 네이버 로그인 세션 만료", 100)
+        else:
+            update_status("idle", "수집 완료", 100)
 
 if __name__ == "__main__":
     run()
