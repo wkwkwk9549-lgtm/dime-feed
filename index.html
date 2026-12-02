@@ -27,16 +27,19 @@
     .scraper-track { width: 100%; height: 6px; background: #0f172a; border-radius: 999px; overflow: hidden; }
     .scraper-fill { width: 10%; height: 100%; background: linear-gradient(90deg, #3b82f6, #60a5fa); transition: width 0.4s ease; }
 
-    .card { background: #1f2937; border-radius: 12px; padding: 14px; margin-bottom: 12px; border: 1px solid #374151; transition: opacity 0.2s; }
-    .card.read { opacity: 0.55; }
+    .card { background: #1f2937; border-radius: 12px; padding: 14px; margin-bottom: 12px; border: 1px solid #374151; transition: opacity 0.15s, background-color 0.15s, border-color 0.15s; }
+    .card.read { opacity: 0.58; background: #172030; border-color: #263042; }
     .meta { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: #9ca3af; margin-bottom: 6px; gap: 6px; }
-    .meta-left { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+    .meta-left { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
     .meta-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
     .score { font-weight: 700; color: #34d399; }
     .score.neg { color: #f87171; }
+    .read-badge { display: none; background: #374151; color: #d1d5db; padding: 1px 6px; border-radius: 4px; font-size: 10px; font-weight: 600; }
+    .card.read .read-badge { display: inline-block; }
     .btn-block-user { background: #3f1d24; border: 1px solid #7f1d1d; color: #fca5a5; padding: 2px 6px; border-radius: 5px; font-size: 10px; font-weight: 600; }
     .btn-block-user:hover { background: #7f1d1d; color: #fff; }
-    .title { font-size: 15px; font-weight: 600; color: #fff; text-decoration: none; display: block; margin-bottom: 8px; line-height: 1.4; cursor: pointer; }
+    .title { font-size: 15px; font-weight: 600; color: #ffffff; text-decoration: none; display: block; margin-bottom: 8px; line-height: 1.4; cursor: pointer; transition: color 0.15s; }
+    .card.read .title { color: #9ca3af; font-weight: 500; }
 
     /* 추천·비추천 근거 키워드 태그 */
     .reason-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
@@ -46,7 +49,9 @@
 
     /* 한 줄 요약 및 본문·주요 댓글 펼쳐보기 */
     .summary-box { background: #111827; border-left: 3px solid #3b82f6; padding: 7px 10px; border-radius: 0 8px 8px 0; font-size: 12.5px; color: #e5e7eb; line-height: 1.45; margin-bottom: 8px; word-break: break-all; }
+    .card.read .summary-box { border-left-color: #4b5563; color: #9ca3af; }
     .summary-badge { color: #60a5fa; font-weight: 700; margin-right: 4px; }
+    .card.read .summary-badge { color: #9ca3af; }
     .full-body { display: none; background: #111827; padding: 10px; border-radius: 8px; font-size: 13px; color: #d1d5db; line-height: 1.55; margin-bottom: 8px; white-space: pre-line; word-break: break-all; border: 1px solid #374151; }
     .full-body.open { display: block; }
     .comment-section { margin-top: 8px; padding-top: 8px; border-top: 1px dashed #374151; color: #fcd34d; font-size: 12.5px; line-height: 1.5; }
@@ -426,7 +431,6 @@
       triggerScrape(false);
     }
 
-    // 점수 계산과 추천·비추천 근거 키워드(reasonTags) 동시 산출
     function evaluatePost(post) {
       const mKey = post.member_key ? `키:${post.member_key}` : "";
       if (mKey && (weights[mKey] || 0) <= -10) return { score: weights[mKey], reasonTags: [] };
@@ -451,7 +455,6 @@
         reasonTags.push({ kw: `작성자:${post.author}`, w: authorBonus });
       }
 
-      // 영향력이 큰 키워드 순으로 상위 3개만 표시
       reasonTags.sort((a, b) => Math.abs(b.w) - Math.abs(a.w));
 
       const ageHours = Math.max(0, (Date.now() - new Date(post.created_at).getTime()) / 3600000);
@@ -501,7 +504,7 @@
       }
     }
 
-    async function markRead(articleId) {
+    function markRead(articleId) {
       lastViewedArticleId = articleId;
       const target = posts.find(p => p.article_id === articleId);
       if (target && !target.is_read) {
@@ -510,7 +513,8 @@
         if (cardEl) {
           cardEl.classList.add("read");
         }
-        await db.from("cafe_posts").update({ is_read: true }).eq("article_id", articleId);
+        // 화면 전환을 즉시 끝낸 뒤 DB 업데이트는 백그라운드 처리
+        db.from("cafe_posts").update({ is_read: true }).eq("article_id", articleId).then();
       }
     }
 
@@ -721,6 +725,7 @@
                 점수: ${p.score}점 ${p.bonus_score > 0 ? `<span style="color:#fb923c;">(🔥+${p.bonus_score})</span>` : ''} · 
                 <span style="color:#fbbf24;">👤 ${p.author || '익명'}</span>
               </span>
+              <span class="read-badge">✓ 읽음</span>
             </div>
             <div class="meta-right">
               ${canBlock ? `<button class="btn-block-user" onclick="blockAuthor('${safeAuthor}', '${safeMkey}')">🚫 차단</button>` : ''}
