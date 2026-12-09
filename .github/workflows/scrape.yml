@@ -2,9 +2,9 @@ name: Dime Cafe Scraper
 
 on:
   schedule:
-    # 매시 정각(00분)마다 자동 실행 (하루 24회)
-  - cron: '*/15 0-14,22-23 * * *'  
-  workflow_dispatch: # 웹페이지 새로고침 및 수동 실행 병행
+    # 15분마다 실행 (UTC 22~23시, 0~14시 = KST 07:00~23:59)
+    - cron: '*/15 0-14,22-23 * * *'
+  workflow_dispatch:
 
 concurrency:
   group: dime-cafe-scraper-lock
@@ -13,23 +13,20 @@ concurrency:
 jobs:
   scrape:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
-      # 1. pip 패키지 캐시
       - name: Cache pip packages
         uses: actions/cache@v4
         with:
           path: ~/.cache/pip
           key: ${{ runner.os }}-pip-playwright-supabase
 
-      # 2. Playwright 브라우저 바이너리 캐시
       - name: Cache Playwright browsers
         id: playwright-cache
         uses: actions/cache@v4
@@ -39,7 +36,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install playwright supabase
+          pip install playwright==1.65.2 supabase
           if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
             playwright install chromium --only-shell
           fi
