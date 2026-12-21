@@ -1,49 +1,59 @@
-name: Dime Cafe Scraper
+name: Scrape Naver Cafe
 
 on:
   schedule:
-    # 15분마다 실행 (UTC 22~23시, 0~14시 = KST 07:00~23:59)
-    - cron: '*/15 0-14,22-23 * * *'
+    # 한국 시간(KST) 매일 오전 7시 ~ 새벽 1시 59분까지 30분 간격 자동 수집 (UTC 22:00~16:59)
+    - cron: '*/30 22-23,0-16 * * *'
   workflow_dispatch:
 
-concurrency:
-  group: dime-cafe-scraper-lock
-  cancel-in-progress: false
+permissions:
+  contents: write
 
 jobs:
   scrape:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
+    timeout-minutes: 5
 
-      - uses: actions/setup-python@v5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-
-      - name: Cache pip packages
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/pip
-          key: ${{ runner.os }}-pip-playwright-supabase
-
-      - name: Cache Playwright browsers
-        id: playwright-cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-playwright-1.65.2
+          cache: 'pip'
 
       - name: Install dependencies
         run: |
-          pip install playwright==1.65.2 supabase
-          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
-            playwright install chromium --only-shell
-          fi
+          pip install -r requirements.txt
+          playwright install chromium
+          playwright install-deps chromium
 
       - name: Run cafe scraper
         env:
           NAVER_AUTH_JSON: ${{ secrets.NAVER_AUTH_JSON }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python cafe_scraper.py
+
+  keep-alive:
+    # 매월 1일 오전 07:00 (UTC 22:00) 실행 시 빈 커밋을 남겨 60일 비활성 자동 중지 방지
+    if: github.event_name == 'schedule' && github.event.schedule == '0 22 * * *'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Keep workflow active via empty commit on 1st of month
+        run: |
+          if [ "$(date -u +%d)" = "01" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit --allow-empty -m "chore: keep scheduled workflow active"
+            git push
+          fi
