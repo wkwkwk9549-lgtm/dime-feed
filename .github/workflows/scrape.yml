@@ -23,11 +23,20 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-chromium-v1
+
       - name: Install dependencies
         run: |
-          pip install playwright supabase
-          playwright install chromium
-          playwright install-deps chromium
+          pip install --quiet playwright supabase
+          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
+            playwright install chromium
+            playwright install-deps chromium
+          fi
 
       - name: Run cafe scraper
         env:
